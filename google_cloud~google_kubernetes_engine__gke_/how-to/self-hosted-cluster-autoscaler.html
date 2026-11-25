@@ -1,0 +1,198 @@
+<h1>Deploy a self-hosted cluster autoscaler</h1>  <aside class="beta"> <p> <strong> Preview </strong> </p> <p> This feature is subject to the "Pre-GA Offerings Terms" in the General Service Terms section of the <a href="https://docs.cloud.google.com/terms/service-terms#1" track-type="commonIncludes">Service Specific Terms</a>. Pre-GA features are available "as is" and might have limited support. For more information, see the <a href="https://cloud.google.com/products/#product-launch-stages" track-type="commonIncludes">launch stage descriptions</a>. </p> </aside> <p>This document shows you how to disable the Google Kubernetes Engine (GKE)-managed cluster autoscaler and deploy a self-hosted cluster autoscaler in your Standard cluster by using Helm. Deploying a self-hosted cluster autoscaler lets you customize autoscaling flags, test experimental parameters, or run custom builds from the open source <a href="https://github.com/GoogleCloudPlatform/cluster-autoscaler">GKE cluster autoscaler repository</a>.</p> <p>This document is intended for platform administrators who manage cluster scaling and infrastructure and require fine-grained control over autoscaler parameters beyond what the GKE-managed <a href="../concepts/cluster-autoscaler">cluster autoscaler</a> provides.</p> <h2 id="requirements_and_limitations">Requirements and limitations</h2> <ul> <li>A self-hosted cluster autoscaler is supported only on GKE Standard clusters that run version 1.37.2-gke.1042000 or later.</li> <li>A self-hosted cluster autoscaler isn't compatible with Autopilot clusters, Standard clusters that contain Autopilot-managed node pools, or Standard clusters that use <a href="../concepts/about-autopilot-mode-standard-clusters#about-compute-classes-autopilot-mode">Autopilot mode for ComputeClasses</a>.</li> <li>Your cluster must have at least one running worker node at all times to host the self-hosted cluster autoscaler Pod. A cluster that runs a self-hosted cluster autoscaler can't scale down to zero total nodes.</li> <li>You are responsible for deploying, updating, and monitoring the self-hosted cluster autoscaler workload. Cloud Customer Care doesn't troubleshoot self-hosted or custom-built cluster autoscaler deployments. To receive support from Customer Care for autoscaling issues, <a href="#switch-to-managed-autoscaler">switch back to the GKE-managed cluster autoscaler</a>.</li> <li>If GKE-managed autoscaling is disabled, GKE doesn't emit control plane <a href="cluster-autoscaler-visibility">cluster autoscaler visibility events</a> to the <code translate="no" dir="ltr">container.googleapis.com/cluster-autoscaler-visibility</code> log stream. Instead, view scaling logs and metrics directly from the self-hosted cluster autoscaler Pod.</li> </ul> <h2 id="before_you_begin">Before you begin</h2> <p> Before you start, make sure that you have performed the following tasks: </p> <ul> <li> Enable the Google Kubernetes Engine API. </li> <a class="button button-primary" href="https://console.cloud.google.com/apis/enableflow" target="_blank"> Enable Google Kubernetes Engine API </a> <li>To use the Google Cloud CLI for this task, <a href="https://docs.cloud.google.com/sdk/docs/install">install</a> and then <a href="https://docs.cloud.google.com/sdk/docs/initialize">initialize</a> the gcloud CLI. If you previously installed the gcloud CLI, get the latest version by running the <code translate="no" dir="ltr">gcloud components update</code> command. Earlier gcloud CLI versions might not support running the commands in this document. <aside class="note"><b>Note:</b> For existing gcloud CLI installations, make sure to set the <code translate="no" dir="ltr">compute/region</code> <a href="https://docs.cloud.google.com/sdk/docs/properties#setting_properties">property</a>. If you use primarily zonal clusters, set the <code translate="no" dir="ltr">compute/zone</code> instead. By setting a default location, you can avoid errors in the gcloud CLI like the following: <code translate="no" dir="ltr">One of [--zone, --region] must be supplied: Please specify location</code>. You might need to specify the location in certain commands if the location of your cluster differs from the default that you set.</aside> </li> </ul> <ul> <li>Verify that you have an existing Standard cluster that runs version 1.37.2-gke.1042000 or later, with <a href="workload-identity#enable_on_clusters_and_node_pools">Workload Identity Federation for GKE enabled</a> on the cluster and on at least one node pool. You can also create a new cluster in the next section.</li> <li>Install <a href="https://helm.sh/docs/intro/install/">Helm</a> version 4.0.0 or later, <a href="https://git-scm.com/downloads">Git</a>, <a href="https://go.dev/doc/install">Go</a>, and <a href="https://docs.docker.com/engine/install/">Docker</a>.</li> <li>Verify that you have a Docker repository in Artifact Registry or another container registry that your cluster can pull from to store your self-hosted cluster autoscaler container image. For more information, see <a href="https://docs.cloud.google.com/artifact-registry/docs/docker/store-docker-container-images">Store Docker container images in Artifact Registry</a>.</li> <li>Configure <code translate="no" dir="ltr">kubectl</code> to communicate with your cluster. For more information, see <a href="cluster-access-for-kubectl">Install <code translate="no" dir="ltr">kubectl</code> and configure cluster access</a>.</li> </ul> <h3 id="required-roles">Required roles</h3> <p> To get the permissions that you need to disable managed autoscaling, configure Identity and Access Management (IAM) resources, and deploy the self-hosted cluster autoscaler, ask your administrator to grant you the following IAM roles on your project: </p> <ul> <li> Manage GKE clusters: <a href="https://docs.cloud.google.com/iam/docs/roles-permissions/container#container.admin">Kubernetes Engine Admin </a> (<code translate="no" dir="ltr">roles/container.admin</code>) </li> <li> Create custom IAM roles: <a href="https://docs.cloud.google.com/iam/docs/roles-permissions/iam#iam.roleAdmin">Role Administrator </a> (<code translate="no" dir="ltr">roles/iam.roleAdmin</code>) </li> <li> Create and manage IAM service accounts: <a href="https://docs.cloud.google.com/iam/docs/roles-permissions/iam#iam.serviceAccountAdmin">Service Account Admin </a> (<code translate="no" dir="ltr">roles/iam.serviceAccountAdmin</code>) </li> <li> Grant IAM roles on the project: <a href="https://docs.cloud.google.com/iam/docs/roles-permissions/resourcemanager#resourcemanager.projectIamAdmin">Project IAM Admin </a> (<code translate="no" dir="ltr">roles/resourcemanager.projectIamAdmin</code>) </li> </ul> <p> For more information about granting roles, see <a href="https://docs.cloud.google.com/iam/docs/granting-changing-revoking-access">Manage access to projects, folders, and organizations</a>. </p> <p> You might also be able to get the required permissions through <a href="https://docs.cloud.google.com/iam/docs/creating-custom-roles">custom roles</a> or other <a href="https://docs.cloud.google.com/iam/docs/roles-overview#predefined">predefined roles</a>. </p> <h2 id="disable-managed-autoscaler">Disable the GKE-managed cluster autoscaler</h2> <p>Before you deploy a self-hosted cluster autoscaler, you must disable the GKE-managed cluster autoscaler in the control plane to prevent race conditions between the two autoscaler instances. Disabling the GKE-managed cluster autoscaler stops the control plane from scaling nodes. However, GKE preserves your existing node pool autoscaling configurations and <a href="../concepts/about-compute-classes">ComputeClasses</a> so that the self-hosted cluster autoscaler can act on them.</p> <p>To disable the GKE-managed cluster autoscaler, follow these steps, complete one of the following steps:</p> <ul> <li>
+<p>To disable the GKE-managed cluster autoscaler on an existing Standard cluster, run the following command:</p> 
+<pre>gcloud beta container clusters update CLUSTER_NAME \
+    --location=CONTROL_PLANE_LOCATION \
+    --disable-managed-autoscaling
+</pre> <p>If Workload Identity Federation for GKE isn't already enabled on the cluster and on at least one node pool to host the self-hosted cluster autoscaler Pod, run the following commands:</p> 
+<pre>gcloud container clusters update CLUSTER_NAME \
+    --location=CONTROL_PLANE_LOCATION \
+    --workload-pool=PROJECT_ID.svc.id.goog
+gcloud container node-pools update NODEPOOL_NAME \
+    --cluster=CLUSTER_NAME \
+    --location=CONTROL_PLANE_LOCATION \
+    --workload-metadata=GKE_METADATA
+    ```
+</pre>
+</li> </ul> <ul> <li>
+<p>To create a new Standard cluster with the GKE-managed cluster autoscaler already disabled, run the following command:</p> 
+<pre>gcloud beta container clusters create CLUSTER_NAME \
+    --location=CONTROL_PLANE_LOCATION \
+    --cluster-version=CLUSTER_VERSION \
+    --workload-pool=PROJECT_ID.svc.id.goog \
+    --disable-managed-autoscaling
+</pre>
+</li> </ul> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_NAME</var></code>: the name of your Standard cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">CONTROL_PLANE_LOCATION</var></code>: the Compute Engine <a href="https://docs.cloud.google.com/compute/docs/regions-zones#available">region or zone</a> of the control plane of your cluster. Provide a region for regional clusters, or a zone for zonal clusters.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">PROJECT_ID</var></code>: your Google Cloud project ID.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">NODEPOOL_NAME</var></code>: the name of an existing node pool to host the self-hosted cluster autoscaler Pod.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_VERSION</var></code>: the GKE version for the new cluster, which must be 1.37.2-gke.1042000 or later.</li> </ul> <p>To verify that the GKE-managed cluster autoscaler is disabled on your cluster, run the following command:</p> 
+<pre>gcloud beta container clusters describe CLUSTER_NAME \
+    --location=CONTROL_PLANE_LOCATION \
+    --format="value(autoscaling.managedAutoscalingDisabled)"
+</pre> <p>The output is <code translate="no" dir="ltr">True</code>.</p> <h2 id="configure-iam">Configure IAM permissions for the self-hosted cluster autoscaler</h2> <p>The self-hosted cluster autoscaler requires IAM permissions to manage Compute Engine instance groups and read cluster metadata in your project.</p> <p>Grant the autoscaler these permissions by creating a least-privilege custom IAM role and binding it to the autoscaler's Kubernetes ServiceAccount with Workload Identity Federation for GKE:</p> <ol> <li>
+<p>Retrieve your project number:</p> 
+<pre>gcloud projects describe PROJECT_ID \
+    --format="value(projectNumber)"
+</pre> <p>Record the output value as <code translate="no" dir="ltr"><var translate="no">PROJECT_NUMBER</var></code> to use in later steps.</p>
+</li> <li>
+<p>Save the following custom IAM role definition as a <code translate="no" dir="ltr">gcp-role.yaml</code> file:</p> <div class="github-docwidget-gitinclude-code"> 
+<pre>title: Self Hosted Cluster Autoscaler Role
+description: Least privilege role for self-hosted CA to manage GKE clusters
+stage: BETA
+includedPermissions:
+- compute.acceleratorTypes.list
+- compute.instanceGroupManagers.get
+- compute.instanceGroupManagers.list
+- compute.instanceGroupManagers.update
+- compute.instanceTemplates.get
+- compute.instances.delete
+- compute.instances.get
+- compute.instances.list
+- compute.instances.setMetadata
+- compute.machineTypes.get
+- compute.machineTypes.list
+- compute.regions.get
+- compute.regions.list
+- compute.reservations.list
+- compute.resourcePolicies.list
+- compute.zoneOperations.get
+- compute.zones.get
+- compute.zones.list
+- container.clusters.get
+- container.clusters.update
+- container.operations.get</pre> </div> </li> <li>
+<p>Create the <code translate="no" dir="ltr">selfHostedClusterAutoscaler</code> custom IAM role in your project:</p> 
+<pre>gcloud iam roles create selfHostedClusterAutoscaler \
+    --project=PROJECT_ID \
+    --file=gcp-role.yaml
+</pre>
+</li> <li>
+<p>Create an IAM service account named <code translate="no" dir="ltr">selfhosted-autoscaler</code>:</p> 
+<pre>gcloud iam service-accounts create selfhosted-autoscaler \
+    --project=PROJECT_ID
+</pre>
+</li> <li>
+<p>Grant the custom IAM role to the <code translate="no" dir="ltr">selfhosted-autoscaler</code> IAM service account:</p> 
+<pre>gcloud projects add-iam-policy-binding PROJECT_ID \
+    --member="serviceAccount:selfhosted-autoscaler@PROJECT_ID.iam.gserviceaccount.com" \
+    --role="projects/PROJECT_ID/roles/selfHostedClusterAutoscaler"
+</pre>
+</li> <li>
+<p>If your cluster uses <a href="node-auto-provisioning">node auto-provisioning</a> or <a href="../concepts/about-custom-compute-classes">custom ComputeClasses</a> to create new node pools, grant the Service Account User role (<code translate="no" dir="ltr">roles/iam.serviceAccountUser</code>) to the <code translate="no" dir="ltr">selfhosted-autoscaler</code> service account. Run the following command for each IAM service account that your new nodes use:</p> 
+<pre>gcloud iam service-accounts add-iam-policy-binding NODE_SA_EMAIL \
+    --project=PROJECT_ID \
+    --role="roles/iam.serviceAccountUser" \
+    --member="serviceAccount:selfhosted-autoscaler@PROJECT_ID.iam.gserviceaccount.com"
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">NODE_SA_EMAIL</var></code> with the email address of the IAM service account that your nodes use. Grant this role on the node auto-provisioning default service account and on any service account that you specify in a ComputeClass. Unless you configure a custom service account, node auto-provisioning uses the Compute Engine default service account, <code translate="no" dir="ltr"><var translate="no">PROJECT_NUMBER</var>-compute@developer.gserviceaccount.com</code>.</p>
+</li> <li>
+<p>Allow the <code translate="no" dir="ltr">selfhosted-autoscaler</code> Kubernetes ServiceAccount in the <code translate="no" dir="ltr">kube-system</code> namespace impersonate the IAM service account:</p> 
+<pre>gcloud iam service-accounts add-iam-policy-binding selfhosted-autoscaler@PROJECT_ID.iam.gserviceaccount.com \
+    --project=PROJECT_ID \
+    --role="roles/iam.workloadIdentityUser" \
+    --member="serviceAccount:PROJECT_ID.svc.id.goog[kube-system/selfhosted-autoscaler]"
+</pre>
+</li> </ol> <h2 id="deploy-helm">Deploy the self-hosted cluster autoscaler by using Helm</h2> <p>Deploy the self-hosted cluster autoscaler by using the Helm chart in the <a href="https://github.com/GoogleCloudPlatform/cluster-autoscaler/tree/main/charts/cluster-autoscaler"><code translate="no" dir="ltr">charts/cluster-autoscaler</code> directory</a> of the open source GKE cluster autoscaler repository:</p> <ol> <li>
+<p>Retrieve your cluster ID:</p> 
+<pre>gcloud container clusters describe CLUSTER_NAME \
+    --location=CONTROL_PLANE_LOCATION \
+    --project=PROJECT_ID \
+    --format="value(id)"
+</pre> <p>Record the output value as <code translate="no" dir="ltr"><var translate="no">CLUSTER_ID</var></code> for the Helm configuration file.</p>
+</li> <li>
+<p>Clone the GKE cluster autoscaler repository:</p> 
+<pre>git clone https://github.com/GoogleCloudPlatform/cluster-autoscaler.git
+</pre>
+</li> <li>
+<p>Build and push the cluster autoscaler container image to your container registry:</p> 
+<pre>cd cluster-autoscaler
+make release \
+    REGISTRY=REGISTRY_PATH \
+    TAG=IMAGE_TAG
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">REGISTRY_PATH</var></code>: the base path of your container registry, such as <code translate="no" dir="ltr"><var translate="no">LOCATION</var>-docker.pkg.dev/<var translate="no">PROJECT_ID</var>/<var translate="no">REPOSITORY</var></code>. The <code translate="no" dir="ltr">make release</code> command builds and pushes the image to <code translate="no" dir="ltr"><var translate="no">REGISTRY_PATH</var>/cluster-autoscaler:<var translate="no">IMAGE_TAG</var></code>.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">IMAGE_TAG</var></code>: the tag for your container image, such as <code translate="no" dir="ltr">37.234.0</code>.</li> </ul> <p>For more information about building the container image, see the <a href="https://github.com/GoogleCloudPlatform/cluster-autoscaler">GKE cluster autoscaler repository</a>.</p>
+</li> <li>
+<p>Navigate to the Helm chart directory:</p> 
+<pre>cd charts/cluster-autoscaler
+</pre>
+</li> <li>
+<p>Create a <code translate="no" dir="ltr">my-values.yaml</code> file to configure your cluster identity, Workload Identity Federation for GKE service account, and autoscaler parameters:</p> 
+<pre>image:
+  repository: "REGISTRY_PATH/cluster-autoscaler"
+  tag: "IMAGE_TAG"
+
+cluster:
+  name: "CLUSTER_NAME"
+  hash: "CLUSTER_ID"
+  projectNumber: "PROJECT_NUMBER"
+  location: "CONTROL_PLANE_LOCATION"
+  regional: IS_REGIONAL
+
+nodeSelector:
+  iam.gke.io/gke-metadata-server-enabled: "true"
+
+serviceAccount:
+  name: "selfhosted-autoscaler"
+  gcpWorkloadIdentity: "selfhosted-autoscaler@PROJECT_ID.iam.gserviceaccount.com"
+
+config:
+  autoscalingProfile: AUTOSCALING_PROFILE
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">REGISTRY_PATH</var></code>: the base path of your container registry from an earlier step, such as <code translate="no" dir="ltr"><var translate="no">LOCATION</var>-docker.pkg.dev/<var translate="no">PROJECT_ID</var>/<var translate="no">REPOSITORY</var></code>.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">IMAGE_TAG</var></code>: the container image tag that you pushed in the previous step, such as <code translate="no" dir="ltr">37.234.0</code>. If you omit the <code translate="no" dir="ltr">image.tag</code> field, then the Helm chart defaults to the <code translate="no" dir="ltr">appVersion</code> value that you set when packaging the chart.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_ID</var></code>: the cluster ID that you retrieved in an earlier step.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">PROJECT_NUMBER</var></code>: the project number that you retrieved in an earlier step.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">IS_REGIONAL</var></code>: <code translate="no" dir="ltr">true</code> if your cluster is a regional cluster, or <code translate="no" dir="ltr">false</code> if your cluster is a zonal cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">AUTOSCALING_PROFILE</var></code>: the autoscaling profile to apply. Specify the <code translate="no" dir="ltr">default</code> profile for balanced scaling or the <code translate="no" dir="ltr">optimizeUtilization</code> profile to scale down underutilized nodes more aggressively. For a complete list of configurable flags and parameters, see the default <a href="https://github.com/GoogleCloudPlatform/cluster-autoscaler/blob/main/charts/cluster-autoscaler/values.yaml"><code translate="no" dir="ltr">values.yaml</code> file</a> in GitHub.</li> </ul>
+</li> <li>
+<p>Package the Helm chart with the cluster autoscaler component version that you want to run, and install the chart in the <code translate="no" dir="ltr">kube-system</code> namespace:</p> 
+<pre>helm package \
+    --version=CA_VERSION \
+    --app-version=CA_VERSION .
+helm upgrade --install selfhosted-ca \
+    cluster-autoscaler-CA_VERSION.tgz \
+    --namespace=kube-system \
+    -f my-values.yaml
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">CA_VERSION</var></code> with the cluster autoscaler component version in the <code translate="no" dir="ltr">&lt;minor&gt;.&lt;ca-version&gt;.&lt;patch&gt;</code> format, such as <code translate="no" dir="ltr">37.234.0</code>. The chart uses this version to determine which autoscaler experiments to enable from the <code translate="no" dir="ltr">values.yaml</code> file.</p>
+</li> </ol> <h2 id="verify-deployment">Verify the self-hosted cluster autoscaler deployment</h2> <p>After you install the Helm chart, verify that the self-hosted cluster autoscaler Pod is running and actively monitoring your cluster:</p> <ol> <li>
+<p>Verify that the self-hosted cluster autoscaler Pod is in the <code translate="no" dir="ltr">Running</code> state:</p> 
+<pre>kubectl get pods -n kube-system \
+    -l app.kubernetes.io/instance=selfhosted-ca
+</pre> <p>The output is similar to the following:</p> 
+<pre>NAME                                                READY   STATUS    RESTARTS   AGE
+selfhosted-ca-cluster-autoscaler-6d4b7c9f8b-x9v2k   1/1     Running   0          2m
+</pre>
+</li> <li>
+<p>Inspect the logs from the self-hosted cluster autoscaler Pod to confirm that it starts without authentication errors:</p> 
+<pre>kubectl logs -n kube-system \
+    -l app.kubernetes.io/instance=selfhosted-ca \
+    --tail=50
+</pre>
+</li> <li>
+<p>Check the <code translate="no" dir="ltr">cluster-autoscaler-status</code> ConfigMap to view the current scaling status that the autoscaler reports:</p> 
+<pre>kubectl get configmap cluster-autoscaler-status \
+    -n kube-system -o yaml
+</pre>
+</li> </ol> <h2 id="switch-to-managed-autoscaler">Switch back to the GKE-managed cluster autoscaler</h2> <p>To return to the GKE-managed cluster autoscaler, remove your self-hosted deployment before re-enabling managed autoscaling in the control plane:</p> <ol> <li>
+<p>Uninstall the self-hosted cluster autoscaler Helm release:</p> 
+<pre>helm uninstall selfhosted-ca --namespace=kube-system
+</pre>
+</li> <li>
+<p>Re-enable the GKE-managed cluster autoscaler on your cluster:</p> 
+<pre>gcloud beta container clusters update CLUSTER_NAME \
+    --location=CONTROL_PLANE_LOCATION \
+    --enable-managed-autoscaling
+</pre>
+</li> <li>
+<p>Verify that the GKE-managed cluster autoscaler is enabled:</p> 
+<pre>gcloud beta container clusters describe CLUSTER_NAME \
+    --location=CONTROL_PLANE_LOCATION \
+    --format="value(autoscaling.managedAutoscalingDisabled)"
+</pre> <p>The output is empty or <code translate="no" dir="ltr">False</code>.</p>
+</li> </ol> <h2 id="whats_next">What's next</h2> <ul> <li>Learn more about how the <a href="../concepts/cluster-autoscaler">cluster autoscaler</a> works.</li> <li>Learn how to <a href="cluster-autoscaler">configure cluster autoscaling</a> for node pools.</li> <li>Explore the open source <a href="https://github.com/GoogleCloudPlatform/cluster-autoscaler/tree/main/charts/cluster-autoscaler">GKE cluster autoscaler repository and Helm chart</a>.</li> </ul><div class="_attribution">
+  <p class="_attribution-p">
+    &copy; Google LLC<br>Text licensed under the Creative Commons Attribution 4.0 License; code samples under the Apache License 2.0.<br>
+    <a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/self-hosted-cluster-autoscaler" class="_attribution-link">https://docs.cloud.google.com/kubernetes-engine/docs/how-to/self-hosted-cluster-autoscaler</a>
+  </p>
+</div>

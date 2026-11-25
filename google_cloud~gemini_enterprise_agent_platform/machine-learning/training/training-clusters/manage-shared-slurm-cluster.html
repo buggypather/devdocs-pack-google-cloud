@@ -1,0 +1,73 @@
+<h1>Tutorial: Manage accounts and job scheduling on a cluster</h1> <div class="note"> If you're interested in Gemini Enterprise Agent Platform training clusters, contact your sales representative for access. </div> <p>This guide demonstrates how to use Slurm's accounting and <a href="https://slurm.schedmd.com/qos.html">Quality of Service (QOS)</a> features to effectively manage a single training cluster shared by multiple teams with different priorities and resource needs.</p> <h2 id="the_goal">The Goal</h2> <p>By the end of this tutorial, you'll have a framework for managing cluster resources that can:</p> <ul> <li>Enforce resource limits per team.</li> <li>Prioritize and preempt jobs based on urgency.</li> <li>Provide clear accounting for resource consumption.</li> <li>Maximize cluster utilization while maintaining fairness.</li> </ul> <h2 id="prerequisites">Prerequisites</h2> <ul> <li><p>A running training cluster with Accounting, Preemption and Priority configured to manage accounts, schedule and prioritize jobs.</p></li> <li><p><a href="orchestration">Orchestrate</a></p></li> <li><p><a href="create-cluster#advanced-slurm-settings">Advanced Slurm settings</a></p></li> <li><p><code translate="no" dir="ltr">sudo</code> access on the cluster's login node to run administrator commands.</p></li> </ul> <h2 id="core_concepts_the_building_blocks_of_slurm_accounting">Core concepts: The building blocks of Slurm accounting</h2> <p>Slurm uses a clear and flexible hierarchy to manage resources. Understanding these four building blocks is key.</p> <table> <thead> <tr> <th style="text-align: left">Component</th> <th style="text-align: left">Example</th> <th style="text-align: left">Purpose</th> </tr> </thead> <tbody> <tr> <td style="text-align: left"><strong>Account</strong></td> <td style="text-align: left">A team or project</td> <td style="text-align: left">The primary unit for grouping users and setting overall resource limits (for example, <code translate="no" dir="ltr">team_ace</code> can use a max of 10 nodes).</td> </tr> <tr> <td style="text-align: left"><strong>User</strong></td> <td style="text-align: left">An individual researcher</td> <td style="text-align: left">The person submitting a job. Every user must belong to a default account.</td> </tr> <tr> <td style="text-align: left"><strong>Partition</strong></td> <td style="text-align: left">A hardware queue</td> <td style="text-align: left">A logical grouping of nodes. For maximum flexibility, we recommend a single partition containing all your nodes.</td> </tr> <tr> <td style="text-align: left"><strong>QOS</strong></td> <td style="text-align: left">A rulebook</td> <td style="text-align: left">A named set of rules that defines job limits (for example, "jobs in this QOS can only use 2 nodes") and scheduling priority.</td> </tr> </tbody> </table> <p>With this model, you can set a high-level quota for an entire account and apply a more granular, <em>per-job</em> limit using a QOS.</p> <h2 id="the_personas_admin_versus_researcher">The personas: Admin versus researcher</h2> <p>Two distinct roles interact with this system: the cluster administrator and the researcher.</p> <h3 id="cluster_administrator">Cluster administrator</h3> <ul> <li>Primary tool: <code translate="no" dir="ltr">sacctmgr</code> (Slurm account manager)</li> <li>Your job: You build the "scaffolding" of accounts, users, and QOS rules. This is typically a "configure-once, update-as-needed" task.</li> <li>Key tasks: Create accounts, assign users to accounts, define QOS rulebooks, and link them together.</li> </ul> <h3 id="researcher">Researcher</h3> <ul> <li>Primary tools: <code translate="no" dir="ltr">sbatch</code>, <code translate="no" dir="ltr">squeue</code>, <code translate="no" dir="ltr">sinfo</code>
+</li> <li>Their job: Submit and monitor their research jobs.</li> <li>The magic: When a researcher submits a job, Slurm automatically checks the rules associated with their account and QOS. If the job violates any limit, Slurm rejects it with a clear error message.</li> </ul> <h2 id="the_tutorial_a_progressive_walkthrough">The tutorial: A progressive walkthrough</h2> <p>The following tutorial puts these concepts into practice through a series of progressive scenarios. For this walkthrough, assume the role of the cluster administrator. Your task is to set up one account, <code translate="no" dir="ltr">team_ace</code>, and one user, <code translate="no" dir="ltr">user_alice</code>. The scenarios begin with no limits and progressively add layers of control.</p> <h3 id="part_1_initial_setup_no_limits">Part 1: Initial setup (no limits)</h3> <p>Create the account and associate the user.</p> <ul> <li>The goal: Create the basic hierarchy for <code translate="no" dir="ltr">team_ace</code> and <code translate="no" dir="ltr">user_alice</code>.</li> <li>The method: Use <code translate="no" dir="ltr">sacctmgr</code> to add an account and then add a user associated with that account.</li> </ul> 
+<pre># --- (Run as Admin) ---
+
+# 1. Create the 'team_ace' account
+sudo sacctmgr add account team_ace Description="The Ace Team"
+
+# 2. Create the 'user_alice' user and map them to their default account
+# (Note: 'user_alice' must already exist as a Linux user on the node)
+sudo sacctmgr add user user_alice Account=team_ace
+
+# 3. Show the hierarchy we just built to confirm
+sacctmgr show associations where account=team_ace
+
+</pre> <p>Result: As the user <code translate="no" dir="ltr">user_alice</code>, you can now submit a large job. Since no limits exist, a 7-node job is accepted and runs immediately (assuming 7 nodes are idle).</p> <h3 id="part_2_add_group-level_limits_to_an_account">Part 2: Add group-level limits to an account</h3> <p>Next, apply a resource cap to the <code translate="no" dir="ltr">team_ace</code> account, limiting the entire team to a maximum of 6 nodes and 4 total jobs.</p> <ul> <li><p>The goal: Set a total resource cap for an entire team.</p></li> <li><p>The method: We apply this limit to the <code translate="no" dir="ltr">team_ace</code> account using <a href="https://slurm.schedmd.com/resource_limits.html#assoc_grpjobs"><code translate="no" dir="ltr">GrpJobs</code></a> (Group Jobs) and <a href="https://slurm.schedmd.com/resource_limits.html#assoc_grptres"><code translate="no" dir="ltr">GrpTRES</code></a> (Group Trackable Resources, in this case, <code translate="no" dir="ltr">node=6</code>).</p></li> </ul> 
+<pre># --- (Run as Admin) ---
+
+# 1. Add group-level job and node limits to the 'team_ace' account
+sudo sacctmgr modify account where name=team_ace set GrpJobs=4 GrpTRES=node=6
+
+# 2. View the limits to confirm the change
+sacctmgr show association where account=team_ace
+
+</pre> <p>Results: To verify the new limits are working, perform the following tests as <code translate="no" dir="ltr">user_alice</code>:</p> <ol> <li>Node limit: Submitting a 7-node job now fails. The job is put in a pending (<code translate="no" dir="ltr">PD</code>) state with the reason (<code translate="no" dir="ltr">AssocGrpNodeLimit</code>).</li> <li>Job limit: Submitting 5 single-node jobs results in 4 jobs running (<code translate="no" dir="ltr">R</code>) and the 5th job pending (<code translate="no" dir="ltr">PD</code>) with the reason (<code translate="no" dir="ltr">AssocGrpJobsLimit</code>).</li> </ol> <p>The account-level limits are working perfectly.</p> <h3 id="part_3_add_a_per-job_limit_with_qos">Part 3: Add a per-job limit with QOS</h3> <p>The account-level group limit is effective for capping a team's total resource usage. However, it doesn't prevent a user from submitting a single job that consumes the entire team's quota. To control the size of <em>individual</em> jobs, the next step is to use a <a href="https://slurm.schedmd.com/qos.html">Quality of Service</a> (QOS).</p> <ul> <li>The goal: Restrict the maximum size of any individual job submitted by the team.</li> <li>The method: We will create a Quality of Service (QOS) named <code translate="no" dir="ltr">qos1</code> with a <code translate="no" dir="ltr">MaxTRESPerJob=node=2</code> rule. We will then make this the default QOS for the entire <code translate="no" dir="ltr">team_ace</code> account.</li> </ul> 
+<pre># --- (Run as Admin) ---
+
+# 1. Create a QOS with a per-job limit of 2 nodes
+sudo sacctmgr add qos qos1 MaxTRESPerJob=node=2
+
+# 2. Allow the 'team_ace' account to use this QOS
+sudo sacctmgr modify account where account=team_ace set QOS=qos1
+
+# 3. Set 'qos1' as the DEFAULT QOS for all users in this account
+sudo sacctmgr modify account where account=team_ace set DefaultQOS=qos1
+
+</pre> <p>Result: Now, if <code translate="no" dir="ltr">user_alice</code> submits a 3-node job, the job is placed into a pending state with the reason (<code translate="no" dir="ltr">QOSMaxNodePerJobLimit</code>). The user is still within their total <em>account quota</em> (6 nodes), but they have violated the per-job <em>QOS</em> rule.</p> <h3 id="part_4_add_a_user-specific_override">Part 4: Add a user-specific override</h3> <p>What if <code translate="no" dir="ltr">user_alice</code> is an intern and needs to be restricted to even smaller jobs, without affecting the rest of the team?</p> <ul> <li>The goal: Apply a more restrictive limit to a single user.</li> <li>The method: We'll create a new, more restrictive QOS (<code translate="no" dir="ltr">qos_intern</code>) and apply it as the default specifically for <code translate="no" dir="ltr">user_alice</code>. This overrides the account's default QOS.</li> </ul> 
+<pre>
+# --- (Run as Admin) ---
+
+# 1. Create a more restrictive QOS with a 1-node limit
+sudo sacctmgr add qos qos_intern MaxTRESPerJob=node=1
+
+# 2. Allow the account to use this new QOS
+sudo sacctmgr modify account where account=team_ace set QOS+=qos_intern
+
+# 3. Apply 'qos_intern' as the default QOS for the specific user association
+sudo sacctmgr modify user where name=user_alice account=team_ace set DefaultQOS=qos_intern
+
+</pre> <p>Result: If <code translate="no" dir="ltr">user_alice</code> tries to submit the 2-node job that was previously allowed under <code translate="no" dir="ltr">qos1</code>, it fails with (<code translate="no" dir="ltr">QOSMaxNodePerJobLimit</code>). The more specific user-level rule has successfully overridden the general account-level rule.</p> <h3 id="part_5_configure_priority_and_preemption">Part 5: Configure priority and preemption</h3> <p>Finally, configure job <a href="orchestration#preemption-priority">priority and preemption</a> to ensure critical jobs can run immediately, even if the cluster is full.</p> <ul> <li>The goal: Create a high-priority "urgent" QOS that can pause or cancel a lower-priority job to free up resources.</li> <li>
+<p>The method:</p> <ol> <li>Create a new <code translate="no" dir="ltr">qos_urgent</code> with a high <code translate="no" dir="ltr">Priority</code> value.</li> <li>Tell <code translate="no" dir="ltr">qos_urgent</code> that it's allowed to <code translate="no" dir="ltr">Preempt</code> jobs running in <code translate="no" dir="ltr">qos1</code>.</li> <li>Configure <code translate="no" dir="ltr">qos1</code> to <code translate="no" dir="ltr">REQUEUE</code> its jobs when they're preempted.</li> </ol>
+</li> </ul> 
+<pre>
+# --- (Run as Admin) ---
+
+# 1. Create a new 'qos_urgent' with a high priority that can preempt 'qos1'
+sudo sacctmgr add qos qos_urgent Priority=1000 Preempt=qos1
+
+# 2. Configure 'qos1' to requeue preempted jobs after a 10-second grace period
+sudo sacctmgr modify qos where name=qos1 set PreemptMode=REQUEUE GraceTime=10
+
+# 3. Allow the 'team_ace' account and 'user_alice' to use this new QOS
+sudo sacctmgr modify account where account=team_ace set QOS+=qos_urgent
+sudo sacctmgr modify user where name=user_alice account=team_ace set QOS+=qos_urgent
+
+# 4. For this scenario, remove the group limits so preemption is easier to trigger
+sudo sacctmgr modify account where name=team_ace set GrpJobs=-1 GrpTRES=node=-1
+
+</pre> <p>Result:</p> <ol> <li>In one terminal, <code translate="no" dir="ltr">user_alice</code> submits a long-running job with the default <code translate="no" dir="ltr">qos1</code>. It starts running (<code translate="no" dir="ltr">R</code>).</li> <li>In a second terminal, <code translate="no" dir="ltr">user_alice</code> submits a large job using the urgent QOS (<code translate="no" dir="ltr">sbatch --qos=qos_urgent ...</code>).</li> <li>Within seconds, the first job's state changes from running (R) to pending (<code translate="no" dir="ltr">PD</code>) with a reason of (<code translate="no" dir="ltr">Preempted</code>). The urgent job then starts running.</li> </ol> <p>Success! You have configured a system where high-priority work automatically displaces low-priority work.</p> <h2 id="summary_and_next_steps">Summary and next steps</h2> <p>By following this tutorial, you've learned to use Slurm's hierarchical accounting features to achieve granular control over a shared cluster. You can now:</p> <ul> <li>Set global limits: Use accounts to set total resource quotas for entire teams.</li> <li>Enforce per-job rules: Use QOS to control the size and priority of individual jobs.</li> <li>Create specific overrides: Apply a different QOS to a User for fine-grained control.</li> <li>Guarantee priority: Configure preemption to ensure critical workloads can always run.</li> </ul> <p>This layered model provides a flexible and powerful way to manage cluster resources fairly and efficiently. For even more advanced configurations, refer to the <a href="https://slurm.schedmd.com/documentation.html">official Slurm documentation</a>.</p><div class="_attribution">
+  <p class="_attribution-p">
+    &copy; Google LLC<br>Text licensed under the Creative Commons Attribution 4.0 License; code samples under the Apache License 2.0.<br>
+    <a href="https://docs.cloud.google.com/gemini-enterprise-agent-platform/machine-learning/training/training-clusters/manage-shared-slurm-cluster" class="_attribution-link">https://docs.cloud.google.com/gemini-enterprise-agent-platform/machine-learning/training/training-clusters/manage-shared-slurm-cluster</a>
+  </p>
+</div>

@@ -1,0 +1,164 @@
+<h1>Use Maglev load balancing in GKE Dataplane V2</h1>  <aside class="beta"> <p> <strong> Preview </strong> </p> <p> This feature is subject to the "Pre-GA Offerings Terms" in the General Service Terms section of the <a href="https://docs.cloud.google.com/terms/service-terms#1" track-type="commonIncludes">Service Specific Terms</a>. Pre-GA features are available "as is" and might have limited support. For more information, see the <a href="https://cloud.google.com/products/#product-launch-stages" track-type="commonIncludes">launch stage descriptions</a>. </p> </aside> <p>This document shows you how to configure and verify Maglev load balancing for Services in GKE Dataplane V2.</p> <p>Maglev is a consistent hashing algorithm that provides high-throughput and low-latency load balancing. Maglev minimizes packet drops and connection disruption when backend Pods scale, update, or reschedule by helping to ensure that the same flow consistently maps to the same backend.</p> <p>For more information, see the <a href="https://research.google/pubs/pub44824/">Maglev consistent hashing algorithm</a> research paper.</p> <p>We recommend this feature for workloads with long-lived connections or stateful applications where backend changes shouldn't disrupt existing flows.</p> <p>For information about resource overhead and scalability considerations, see <a href="../concepts/dataplane-v2#maglev-support">GKE Dataplane V2 concepts</a>.</p> <h2 id="before_you_begin">Before you begin</h2> <p> Before you start, make sure that you have performed the following tasks: </p> <ul> <li> Enable the Google Kubernetes Engine API. </li> <a class="button button-primary" href="https://console.cloud.google.com/apis/enableflow" target="_blank"> Enable Google Kubernetes Engine API </a> <li>To use the Google Cloud CLI for this task, <a href="https://docs.cloud.google.com/sdk/docs/install">install</a> and then <a href="https://docs.cloud.google.com/sdk/docs/initialize">initialize</a> the gcloud CLI. If you previously installed the gcloud CLI, get the latest version by running the <code translate="no" dir="ltr">gcloud components update</code> command. Earlier gcloud CLI versions might not support running the commands in this document. <aside class="note"><b>Note:</b> For existing gcloud CLI installations, make sure to set the <code translate="no" dir="ltr">compute/region</code> <a href="https://docs.cloud.google.com/sdk/docs/properties#setting_properties">property</a>. If you use primarily zonal clusters, set the <code translate="no" dir="ltr">compute/zone</code> instead. By setting a default location, you can avoid errors in the gcloud CLI like the following: <code translate="no" dir="ltr">One of [--zone, --region] must be supplied: Please specify location</code>. You might need to specify the location in certain commands if the location of your cluster differs from the default that you set.</aside> </li> </ul> <h2 id="prerequisites_and_limits">Prerequisites and limits</h2> <ul> <li>
+<strong>GKE version:</strong> 1.36.0-gke.2882000 and later</li> <li>
+<strong>GKE Dataplane V2:</strong> enabled</li> <li>
+<strong>Cluster modes:</strong> Autopilot and Standard</li> </ul> <h2 id="create-cluster">Create a GKE cluster with GKE Dataplane V2</h2> <p>To use Maglev, you must have a GKE cluster with GKE Dataplane V2 enabled.</p> <div> <section><p class="_code-tab"><strong>Autopilot</strong></p>
+<p>Autopilot clusters have GKE Dataplane V2 enabled by default. To create an Autopilot cluster and retrieve its configuration, run the following command:</p> 
+<pre data-language="">gcloud container clusters create-auto CLUSTER_NAME \
+    --region=COMPUTE_REGION \
+    --release-channel=rapid
+gcloud container clusters get-credentials CLUSTER_NAME \
+    --region=COMPUTE_REGION
+</pre></section> <section><p class="_code-tab"><strong>Standard</strong></p>
+<p>To enable GKE Dataplane V2 on a Standard cluster, use the <code translate="no" dir="ltr">--enable-dataplane-v2</code> flag. To create a Standard cluster and retrieve its configuration, run the following command:</p> 
+<pre data-language="">gcloud container clusters create CLUSTER_NAME \
+    --zone=COMPUTE_ZONE \
+    --enable-dataplane-v2 \
+    --cluster-version=1.36.0-gke.2882000
+gcloud container clusters get-credentials CLUSTER_NAME \
+    --zone=COMPUTE_ZONE
+</pre></section> </div> <h2 id="deploy_a_backend_application">Deploy a backend application</h2> <p>Before configuring your load balancing Services, deploy a backend application to handle traffic. This Deployment runs five replicas of the <code translate="no" dir="ltr">hello-app</code> sample application.</p> <ol> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">echo-backend.yaml</code>:</p> 
+<pre>apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo-backend
+spec:
+  replicas: 5
+  selector:
+    matchLabels:
+      app: echo-backend
+  template:
+    metadata:
+      labels:
+        app: echo-backend
+    spec:
+      containers:
+      - name: hello
+        image: "us-docker.pkg.dev/google-samples/containers/gke/hello-app:2.0"
+        ports:
+        - containerPort: 8080
+</pre>
+</li> <li>
+<p>Apply the manifest:</p> 
+<pre>kubectl apply -f echo-backend.yaml
+</pre>
+</li> </ol> <h2 id="configure_load_balancing_services">Configure load balancing Services</h2> <p>You can configure Services to use either the Maglev load balancing algorithm or the default random load balancing algorithm. Both Services target the <code translate="no" dir="ltr">echo-backend</code> Deployment created in the previous step.</p> <h3 id="configure_a_maglev_service">Configure a Maglev Service</h3> <p>To enable Maglev load balancing, add the <code translate="no" dir="ltr">gke.networking.io/lb-algorithm: "maglev"</code> annotation to the Service metadata during creation.</p> <aside class="important"> <b>Important:</b> You can only set the <code translate="no" dir="ltr">gke.networking.io/lb-algorithm</code> annotation when you create the Service. To enable Maglev on an existing Service, you must delete and re-create the Service. </aside> <ol> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">maglev-service.yaml</code>:</p> 
+<pre>apiVersion: v1
+kind: Service
+metadata:
+  name: maglev-service
+  annotations:
+    gke.networking.io/lb-algorithm: "maglev"
+spec:
+  selector:
+    app: echo-backend
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8080
+</pre>
+</li> <li>
+<p>Apply the manifest:</p> 
+<pre>kubectl apply -f maglev-service.yaml
+</pre>
+</li> </ol> <h3 id="configure_a_random_service">Configure a random Service</h3> <p>By default, Services use a random load balancing algorithm. You don't need to specify an annotation to use the default algorithm, but the following example explicitly configures it for comparison.</p> <ol> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">random-service.yaml</code>:</p> 
+<pre>apiVersion: v1
+kind: Service
+metadata:
+  name: random-service
+  annotations:
+    gke.networking.io/lb-algorithm: "random"
+spec:
+  selector:
+    app: echo-backend
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8080
+</pre>
+</li> <li>
+<p>Apply the manifest:</p> 
+<pre>kubectl apply -f random-service.yaml
+</pre>
+</li> </ol> <h2 id="verify_traffic_consistency">Verify traffic consistency</h2> <p>You can verify the routing consistency differences between Maglev and random load balancing by deploying test client Pods that send traffic from a fixed source port.</p> <h3 id="verify_maglev_traffic_consistency">Verify Maglev traffic consistency</h3> <p>Maglev routes requests from the same source port consistently to the same backend Pod.</p> <ol> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">client-maglev.yaml</code>:</p> 
+<pre>apiVersion: v1
+kind: Pod
+metadata:
+  name: client-maglev
+spec:
+  restartPolicy: Never
+  containers:
+  - name: curl
+    image: curlimages/curl:8.2.0
+    command: ["/bin/sh", "-c"]
+    args:
+    - |
+      while true; do
+        curl -s -H "Connection: close" http://maglev-service:80 --local-port 54321 | grep Hostname
+        sleep 0.5
+      done
+</pre> <p>The <code translate="no" dir="ltr">--local-port</code> flag forces the source port, and the <code translate="no" dir="ltr">Connection: close</code> header helps to ensure that the client can reuse the source port immediately for subsequent requests.</p>
+</li> <li>
+<p>Apply the manifest:</p> 
+<pre>kubectl apply -f client-maglev.yaml
+</pre>
+</li> <li>
+<p>While the Pod is running, check the logs:</p> 
+<pre>kubectl logs client-maglev
+</pre> <p><strong>Expected output:</strong></p> <p>The output shows the same hostname printed repeatedly, indicating that all traffic from the client is consistently routed to the same backend Pod:</p> 
+<pre>Hostname: echo-backend-5c78f66dbf-abcde
+Hostname: echo-backend-5c78f66dbf-abcde
+</pre> <aside class="note"> <b>Note:</b> Because Pods created by Deployments have non-deterministic names, your actual hostname will differ from the example. </aside>
+</li> </ol> <h3 id="verify_default_random_traffic_distribution">Verify default (random) traffic distribution</h3> <p>The default Service distributes traffic from the same source port across different backend Pods.</p> <ol> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">client-random.yaml</code>:</p> 
+<pre>apiVersion: v1
+kind: Pod
+metadata:
+  name: client-random
+spec:
+  restartPolicy: Never
+  containers:
+  - name: curl
+    image: curlimages/curl:8.2.0
+    command: ["/bin/sh", "-c"]
+    args:
+    - |
+      while true; do
+        curl -s -H "Connection: close" http://random-service:80 --local-port 54321 | grep Hostname
+        sleep 0.5
+      done
+</pre>
+</li> <li>
+<p>Apply the manifest:</p> 
+<pre>kubectl apply -f client-random.yaml
+</pre>
+</li> <li>
+<p>While the Pod is running, check the logs:</p> 
+<pre>kubectl logs client-random
+</pre> <p><strong>Expected output:</strong></p> <p>The output shows multiple different hostnames, indicating that traffic is distributed across different Pods:</p> 
+<pre>Hostname: echo-backend-5c78f66dbf-abcde
+Hostname: echo-backend-5c78f66dbf-fghij
+Hostname: echo-backend-5c78f66dbf-klmno
+...
+</pre>
+</li> </ol> <h2 id="cleanup">Cleanup</h2> <p>To clean up the resources used in this tutorial, run the following commands:</p> <ol> <li>
+<p>Delete the client Pods, Services, and Deployment:</p> 
+<pre>kubectl delete service maglev-service random-service
+kubectl delete deployment echo-backend
+kubectl delete pod client-maglev client-random
+</pre>
+</li> <li><p>Delete the GKE clusters:</p></li> </ol> <div> <section><p class="_code-tab"><strong>Autopilot</strong></p>
+
+<pre data-language="">gcloud container clusters delete CLUSTER_NAME --region=COMPUTE_REGION
+</pre></section> <section><p class="_code-tab"><strong>Standard</strong></p>
+
+<pre data-language="">gcloud container clusters delete CLUSTER_NAME --zone=COMPUTE_ZONE
+</pre></section> </div> <div class="_attribution">
+  <p class="_attribution-p">
+    &copy; Google LLC<br>Text licensed under the Creative Commons Attribution 4.0 License; code samples under the Apache License 2.0.<br>
+    <a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/dataplane-v2-maglev" class="_attribution-link">https://docs.cloud.google.com/kubernetes-engine/docs/how-to/dataplane-v2-maglev</a>
+  </p>
+</div>

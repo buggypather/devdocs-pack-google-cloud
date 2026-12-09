@@ -1,0 +1,88 @@
+<h1 id="use-stream-to-table-joins-in-continuous-queries">Use stream-to-table joins in continuous queries</h1> <aside class="beta"> <p> <strong> Preview </strong> </p> <p> This feature is subject to the "Pre-GA Offerings Terms" in the General Service Terms section of the <a href="https://docs.cloud.google.com/terms/service-terms#1" track-type="commonIncludes">Service Specific Terms</a>. Pre-GA features are available "as is" and might have limited support. For more information, see the <a href="https://cloud.google.com/products/#product-launch-stages" track-type="commonIncludes">launch stage descriptions</a>. </p> </aside> <aside class="note"><strong>Note:</strong><span> To request support or provide feedback for this feature, send an email to <a href="mailto:bq-continuous-queries-feedback@google.com">bq-continuous-queries-feedback@google.com</a>.</span></aside> <p>You can use stream-to-table joins in <a href="continuous-queries-introduction">continuous queries</a> to analyze data from live event streams against <a href="https://en.wikipedia.org/wiki/Slowly_changing_dimension">slowly changing dimension tables</a> without building lookup caches or restarting queries when data changes. Common use cases for stream-to-table joins include enriching incoming events data with user profiles and combining stream enrichment with <a href="window-aggregations">window aggregations</a> in one pipeline.</p> <p>Unlike <a href="continuous-query-joins">stream-to-stream joins in continuous queries</a>, stream-to-table joins don't require a time-range join predicate. Every streaming event joins against the latest available snapshot of the dimension table at processing time.</p> <h2 id="limitations">Limitations</h2> <p>The following limitations apply to stream-to-table joins in continuous queries:</p> <ul> <li>All standard <a href="continuous-queries-introduction#limitations">continuous query limitations</a> apply.</li> <li>The <code translate="no" dir="ltr">SNAPSHOT</code> function is supported only with continuous queries. Including it in a non-continuous query returns an error.</li> <li>Joins with BigQuery <a href="change-data-capture">change data capture (CDC)</a> tables don't include recently streamed row modifications that have yet to be applied by a background job.</li> </ul> <h2 id="snapshot">The <code translate="no" dir="ltr">SNAPSHOT</code> function</h2> <p>Stream-to-table joins in continuous queries use the <code translate="no" dir="ltr">SNAPSHOT</code> table-valued function (TVF) on the base dimension table to make it compatible with the real-time data stream in continuous queries.</p> <p>When a continuous query starts, BigQuery captures an initial snapshot of the base dimension table before returning joined rows. As streaming events arrive, each event probes the active table snapshot and returns matched rows immediately. BigQuery periodically checks the dimension table and refreshes the snapshot in the background to stay within a specified <code translate="no" dir="ltr">max_staleness</code> interval. If the dimension table hasn't changed since the previous scan, redundant data reloads are skipped automatically.</p> <p>If a refresh is delayed and the active snapshot reaches the <code translate="no" dir="ltr">max_staleness</code> limit, BigQuery temporarily buffers incoming stream events until the fresh snapshot is ready.</p> <h3 id="syntax">Syntax</h3> <p>The <code translate="no" dir="ltr">SNAPSHOT</code> TVF has the following syntax:</p> 
+<pre>SNAPSHOT(
+  TABLE TABLE_NAME,
+  max_staleness =&gt; INTERVAL MAX_STALENESS_INTERVAL
+)</pre> <p>Replace the following:</p> <ul> <li>
+<var translate="no"><code translate="no" dir="ltr">TABLE_NAME</code></var>: the name of the base BigQuery dimension table. Views, materialized views, subqueries, and Pub/Sub external tables aren't supported, but <a href="biglake-iceberg-tables-in-bigquery">Apache Iceberg managed tables</a> are.</li> <li>
+<var translate="no"><code translate="no" dir="ltr">MAX_STALENESS_INTERVAL</code></var>: an <code translate="no" dir="ltr">INTERVAL</code> value that specifies the maximum acceptable age of the dimension table snapshot relative to processing time—for example, <code translate="no" dir="ltr">INTERVAL 10 MINUTE</code>. The value must be a constant <code translate="no" dir="ltr">INTERVAL</code> literal of at least five minutes, without year, month, or nanosecond components.</li> </ul> <p>The output of the <code translate="no" dir="ltr">SNAPSHOT</code> function matches all columns and data types of the input table.</p> <h2 id="join_considerations">Join considerations</h2> <p>In stream-to-table joins, the stream must appear on the left side and the dimension table snapshot must appear on the right side. Updates to the dimension table affect future stream events after the next snapshot refresh; they don't retroactively update or return previously matched rows. Incompatible schema changes to the dimension table, such as dropping a referenced column, cancel the continuous query.</p> <p>The following join types are supported:</p> <ul> <li>
+<code translate="no" dir="ltr">INNER JOIN</code>: returns enriched rows only when a streaming event matches one or more rows in the active dimension table snapshot.</li> <li>
+<code translate="no" dir="ltr">LEFT OUTER JOIN</code>: returns every streaming event. Dimension table columns are populated with the <code translate="no" dir="ltr">NULL</code> value when no match exists in the active snapshot.</li> </ul> <p>The following join types aren't supported:</p> <ul> <li><code translate="no" dir="ltr">RIGHT OUTER JOIN</code></li> <li><code translate="no" dir="ltr">FULL OUTER JOIN</code></li> </ul> <p>Additionally, <code translate="no" dir="ltr">EXISTS / NOT EXISTS</code> subqueries, <code translate="no" dir="ltr">WHERE</code> clauses, <code translate="no" dir="ltr">SELECT</code> statements, and <code translate="no" dir="ltr">UNNEST</code> operations are all supported on the dimension table snapshot before the join. However, aggregations and joins between multiple dimension tables aren't supported.</p> <h2 id="examples">Examples</h2> <p>The following examples show several use cases for stream-to-table joins with continuous queries. Each example can only be run as a continuous query.</p> <h3 id="example-1">Stream-to-table enrichment</h3> <p>The following example enriches an incoming stream of user watch events with profile attributes from a slowly changing <code translate="no" dir="ltr">user_profiles</code> dimension table, including <code translate="no" dir="ltr">NULL</code> values for unmatched stream events:</p> 
+<pre>INSERT INTO `my_project.analytics.enriched_watch_events` (
+  event_time,
+  user_id,
+  video_id,
+  user_tier,
+  country)
+SELECT
+  events.event_time,
+  events.user_id,
+  events.video_id,
+  profiles.subscription_tier AS user_tier,
+  profiles.country
+FROM APPENDS(TABLE `my_project.raw.watch_events`) AS events
+LEFT OUTER JOIN
+  SNAPSHOT(
+    TABLE `my_project.dimensions.user_profiles`,
+    max_staleness =&gt; INTERVAL 1 HOUR)
+  AS profiles
+  ON events.user_id = profiles.user_id;</pre> <h3 id="example-2">Filtered multi-table stream enrichment</h3> <p>The following example enriches a real-time orders stream with two dimension tables (products and stores), applying a filter on the active product catalog before joining:</p> 
+<pre>INSERT INTO `my_project.analytics.enriched_orders` (
+  order_id,
+  order_ts,
+  product_name,
+  category,
+  store_region,
+  total_amount)
+WITH active_products AS (
+  SELECT product_id, product_name, category
+  FROM SNAPSHOT(
+    TABLE `my_project.dimensions.products`,
+    max_staleness =&gt; INTERVAL 15 MINUTE)
+  WHERE is_active = TRUE)
+SELECT
+  o.order_id,
+  o.order_ts,
+  p.product_name,
+  p.category,
+  s.region AS store_region,
+  o.quantity * o.unit_price AS total_amount
+FROM APPENDS(TABLE `my_project.raw.orders`) AS o
+INNER JOIN active_products AS p
+  ON o.product_id = p.product_id
+INNER JOIN
+  SNAPSHOT(
+    TABLE `my_project.dimensions.stores`,
+    max_staleness =&gt; INTERVAL 30 MINUTE)
+  AS s
+  ON o.store_id = s.store_id;</pre> <h3 id="example-3">Stream enrichment and aggregation in a <code translate="no" dir="ltr">TUMBLE</code> window</h3> <p>The following example combines a stream-to-table join with a <code translate="no" dir="ltr">TUMBLE</code> windowed aggregation to compute per-campaign unique user click metrics every five minutes:</p> 
+<pre>INSERT INTO `my_project.analytics.campaign_5m_metrics` (
+  window_start,
+  window_end,
+  campaign_name,
+  total_clicks,
+  unique_users)
+WITH enriched_clicks AS (
+  SELECT
+    c._CHANGE_TIMESTAMP AS event_ts,
+    c.user_id,
+    camp.campaign_name
+  FROM APPENDS(TABLE `my_project.raw.ad_clicks`) AS c
+  INNER JOIN
+    SNAPSHOT(
+      TABLE `my_project.dimensions.campaigns`,
+      max_staleness =&gt; INTERVAL 10 MINUTE)
+    AS camp
+    ON c.campaign_id = camp.campaign_id)
+SELECT
+  window_start,
+  window_end,
+  campaign_name,
+  COUNT(*) AS total_clicks,
+  COUNT(DISTINCT user_id) AS unique_users
+FROM TUMBLE(TABLE enriched_clicks, 'event_ts', INTERVAL 5 MINUTE)
+GROUP BY window_start, window_end, campaign_name;</pre> <h2 id="pricing">Pricing</h2> <p>Stream-to-table joins in continuous queries follow standard <a href="continuous-queries-introduction#pricing">continuous query pricing</a>. <code translate="no" dir="ltr">SNAPSHOT</code> table scans and state maintenance consume slots in the same <code translate="no" dir="ltr">CONTINUOUS</code> reservation. Longer <code translate="no" dir="ltr">max_staleness</code> intervals reduce snapshot refresh frequency and slot consumption.</p> <h2 id="troubleshoot_errors">Troubleshoot errors</h2> <p>The following table lists common error messages with their potential root cause and recommended solution:</p> <table> <thead> <tr> <th>Error</th> <th>Root cause</th> <th>Recommended solution</th> </tr> </thead> <tbody> <tr> <td> <code translate="no" dir="ltr">SNAPSHOT TVF is only supported over a base table. Received a non-table expression.</code> </td> <td> The <code translate="no" dir="ltr">SNAPSHOT</code> function was applied to a view, materialized view, subquery, or Pub/Sub external table. </td> <td> Reference a standard BigQuery table inside the function, and apply filters or projections outside of it. </td> </tr> <tr> <td><code translate="no" dir="ltr">max_staleness must be at least 5m</code></td> <td> The <code translate="no" dir="ltr">max_staleness</code> interval is less than the five-minute threshold. </td> <td>Change the interval to <code translate="no" dir="ltr">INTERVAL 5 MINUTE</code> or greater.</td> </tr> <tr> <td> <code translate="no" dir="ltr">max_staleness with months precision is not allowed</code> or <code translate="no" dir="ltr">max_staleness with nanoseconds precision is not allowed</code> </td> <td> The <code translate="no" dir="ltr">max_staleness</code> interval has unsupported precision. </td> <td> Express the <code translate="no" dir="ltr">max_staleness</code> interval in days, minutes, hours, or seconds. </td> </tr> <tr> <td> <code translate="no" dir="ltr">The left input to a stream-table join MUST be a stream</code> </td> <td> The <code translate="no" dir="ltr">SNAPSHOT</code> table was placed on the left side of the join. </td> <td> Adjust the join operation so the streaming input is on the left and the dimension table snapshot is on the right. </td> </tr> <tr> <td> <code translate="no" dir="ltr">Stream-table joins only support INNER, LEFT OUTER, and LEFT SEMI/ANTI joins</code> </td> <td> A <code translate="no" dir="ltr">RIGHT OUTER JOIN</code> operation or <code translate="no" dir="ltr">FULL OUTER JOIN</code> operation was used between a stream and a <code translate="no" dir="ltr">SNAPSHOT</code> table. </td> <td> Rewrite the query as an <code translate="no" dir="ltr">INNER JOIN</code> or <code translate="no" dir="ltr">LEFT OUTER JOIN</code> with the stream on the left. </td> </tr> <tr> <td> <code translate="no" dir="ltr">Continuous query contains unsupported operations on the static table input of a stream-table join</code> </td> <td> An unsupported operator, such as <code translate="no" dir="ltr">GROUP BY</code> statement or a nested join, was placed inside the table snapshot before joining the stream. </td> <td> Simplify to scan, filter, project, or unnest a single <code translate="no" dir="ltr">SNAPSHOT</code> table, or pre-materialize the aggregated dimension table separately. </td> </tr> <tr> <td> <code translate="no" dir="ltr">Watermark lag increases periodically on a stream-to-table join</code> </td> <td> The dimension table snapshot refreshes are taking longer than expected, or the reservation is slot-constrained. </td> <td> Increase the <code translate="no" dir="ltr">max_staleness</code> interval to reduce refresh frequency, filter unnecessary columns and rows on the <code translate="no" dir="ltr">SNAPSHOT</code> function input, or increase reservation slots. </td> </tr> </tbody> </table> <h2 id="whats_next">What's next</h2> <ul> <li>Learn more about <a href="continuous-queries-introduction">continuous queries</a>.</li> <li>Learn more about <a href="window-aggregations">window aggregation in continuous queries</a>.</li> </ul> <div class="_attribution">
+  <p class="_attribution-p">
+    &copy; Google LLC<br>Text licensed under the Creative Commons Attribution 4.0 License; code samples under the Apache License 2.0.<br>
+    <a href="https://docs.cloud.google.com/bigquery/docs/continuous-query-stream-to-table-joins" class="_attribution-link">https://docs.cloud.google.com/bigquery/docs/continuous-query-stream-to-table-joins</a>
+  </p>
+</div>

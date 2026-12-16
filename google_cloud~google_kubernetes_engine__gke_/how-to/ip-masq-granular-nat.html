@@ -1,0 +1,75 @@
+<h1>Configure IP masquerade when Granular NAT is enabled</h1>  <aside class="beta"> <p> <strong> Preview </strong> </p> <p> This feature is subject to the "Pre-GA Offerings Terms" in the General Service Terms section of the <a href="https://docs.cloud.google.com/terms/service-terms#1" track-type="commonIncludes">Service Specific Terms</a>. Pre-GA features are available "as is" and might have limited support. For more information, see the <a href="https://cloud.google.com/products/#product-launch-stages" track-type="commonIncludes">launch stage descriptions</a>. </p> </aside> <p>This document explains how to configure <a href="../concepts/ip-masquerade-agent">IP masquerading</a> in Google Kubernetes Engine (GKE) Standard and Autopilot clusters when you enable <a href="../concepts/about-granular-nat">GKE Granular NAT</a>. When you configure IP masquerading with Granular NAT, you can manage Pod IP address preservation and namespace-level Cloud NAT rules together by using the same API in either cluster mode.</p> <p>When you enable Granular NAT, GKE uses TrafficSelector (<code translate="no" dir="ltr">networking.gke.io/v2</code>) custom resources so that you can manage egress NAT and IP masquerading with a single resource type. GKE disables the managed <code translate="no" dir="ltr">ip-masq-agent</code> DaemonSet and <code translate="no" dir="ltr">egress-nat-controller</code>, and ignores the <code translate="no" dir="ltr">ip-masq-agent</code> ConfigMap and EgressNATPolicy resources. For conceptual details and migration behavior, see <a href="../concepts/ip-masquerade-agent#ip-masq-granular-nat">IP masquerading with GKE Granular NAT</a>.</p> <h2 id="before-you-begin">Before you begin</h2> <p> Before you start, make sure that you have performed the following tasks: </p> <ul> <li> Enable the Google Kubernetes Engine API. </li> <a class="button button-primary" href="https://console.cloud.google.com/apis/enableflow" target="_blank"> Enable Google Kubernetes Engine API </a> <li>To use the Google Cloud CLI for this task, <a href="https://docs.cloud.google.com/sdk/docs/install">install</a> and then <a href="https://docs.cloud.google.com/sdk/docs/initialize">initialize</a> the gcloud CLI. If you previously installed the gcloud CLI, get the latest version by running the <code translate="no" dir="ltr">gcloud components update</code> command. Earlier gcloud CLI versions might not support running the commands in this document. <aside class="note"><b>Note:</b> For existing gcloud CLI installations, make sure to set the <code translate="no" dir="ltr">compute/region</code> <a href="https://docs.cloud.google.com/sdk/docs/properties#setting_properties">property</a>. If you use primarily zonal clusters, set the <code translate="no" dir="ltr">compute/zone</code> instead. By setting a default location, you can avoid errors in the gcloud CLI like the following: <code translate="no" dir="ltr">One of [--zone, --region] must be supplied: Please specify location</code>. You might need to specify the location in certain commands if the location of your cluster differs from the default that you set.</aside> </li> </ul> <ul> <li>Verify that you have a Standard or Autopilot cluster with <a href="configure-granular-nat#enable-granular-nat">GKE Granular NAT enabled</a>.</li> <li>On Standard clusters, if you manually deployed a custom <code translate="no" dir="ltr">ip-masq-agent</code> DaemonSet, remove it so it doesn't install conflicting <code translate="no" dir="ltr">iptables</code> rules alongside Granular NAT.</li> <li>
+<p>Get credentials for your cluster so <code translate="no" dir="ltr">kubectl</code> can connect to it:</p> 
+<pre>gcloud container clusters get-credentials CLUSTER_NAME \
+    --LOCATION_FLAG=LOCATION
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_NAME</var></code>: the name of your cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION_FLAG</var></code>: <code translate="no" dir="ltr">--region</code> for a regional cluster or <code translate="no" dir="ltr">--zone</code> for a zonal cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION</var></code>: the Compute Engine region or zone for your cluster.</li> </ul>
+</li> </ul> <h2 id="inspect-default-traffic-selectors">Inspect GKE-managed TrafficSelector resources</h2> <p>When you enable Granular NAT, GKE creates GKE-managed TrafficSelector resources prefixed with <code translate="no" dir="ltr">gnat-</code>. These resources preserve default IP masquerading behavior and intra-cluster connectivity.</p> <ol> <li>
+<p>List the TrafficSelector resources in your cluster:</p> 
+<pre>kubectl get trafficselectors -o wide
+</pre> <p>The output shows the priority, action, and destination CIDR blocks for each TrafficSelector resource, including the following:</p> <ul> <li>
+<code translate="no" dir="ltr">gnat-intra-cluster</code> (priority <code translate="no" dir="ltr">900</code>, action <code translate="no" dir="ltr">NoOp</code>): the Pod and node IP address ranges.</li> <li>
+<code translate="no" dir="ltr">gnat-private-networks</code> (priority <code translate="no" dir="ltr">1000</code>, action <code translate="no" dir="ltr">NoOp</code>): the default non-masquerade CIDR blocks and the <code translate="no" dir="ltr">169.254.0.0/16</code> range. GKE creates this resource when you enable Granular NAT and no <code translate="no" dir="ltr">kube-system/ip-masq-agent</code> ConfigMap with a valid <code translate="no" dir="ltr">config</code> key already exists.</li> <li>
+<code translate="no" dir="ltr">gnat-custom-ranges</code> (priority <code translate="no" dir="ltr">1000</code>, action <code translate="no" dir="ltr">NoOp</code>): the <code translate="no" dir="ltr">nonMasqueradeCIDRs</code> list copied once from the <code translate="no" dir="ltr">kube-system/ip-masq-agent</code> ConfigMap. If the <code translate="no" dir="ltr">masqLinkLocal</code> parameter is omitted or its value is set to <code translate="no" dir="ltr">false</code>, this resource also includes the <code translate="no" dir="ltr">169.254.0.0/16</code> range. GKE creates this resource instead of the <code translate="no" dir="ltr">gnat-private-networks</code> TrafficSelector resource when you enable Granular NAT and a <code translate="no" dir="ltr">kube-system/ip-masq-agent</code> ConfigMap that includes a <code translate="no" dir="ltr">nonMasqueradeCIDRs</code> list already exists.</li> <li>
+<code translate="no" dir="ltr">gnat-default-internet</code> (priority <code translate="no" dir="ltr">65000</code>, action <code translate="no" dir="ltr">DefaultNodeGateway</code>): the catch-all <code translate="no" dir="ltr">0.0.0.0/0</code> rule that masquerades remaining egress traffic to the node IP address.</li> </ul>
+</li> <li>
+<p>To view the full specification of a TrafficSelector resource, run the following command:</p> 
+<pre>kubectl get trafficselector TRAFFIC_SELECTOR_NAME -o yaml
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">TRAFFIC_SELECTOR_NAME</var></code> with the name of the TrafficSelector resource (for example, <code translate="no" dir="ltr">gnat-private-networks</code>).</p>
+</li> </ol> <aside class="caution"> <strong>Caution:</strong> Don't modify or delete the <code translate="no" dir="ltr">gnat-intra-cluster</code> or <code translate="no" dir="ltr">gnat-default-internet</code> TrafficSelector resources. Modifying or removing these resources can disrupt Pod-to-Pod, Pod-to-node, or default outbound connectivity. </aside> <h2 id="customize-non-masq-cidrs">Customize non-masquerade CIDRs</h2> <p>If you previously used the <code translate="no" dir="ltr">nonMasqueradeCIDRs</code> list in the <code translate="no" dir="ltr">ip-masq-agent</code> ConfigMap or an EgressNATPolicy resource to preserve source Pod IP addresses for specific destinations, use one of the following options:</p> <ul> <li>Create a cluster-scoped <code translate="no" dir="ltr">NoOp</code> TrafficSelector resource.</li> <li>Update the CIDR blocks in the <code translate="no" dir="ltr">gnat-private-networks</code> (or <code translate="no" dir="ltr">gnat-custom-ranges</code>) TrafficSelector resource.</li> </ul> <aside class="note"><strong>Note:</strong><span> In Preview, GKE supports only cluster-wide workload selection (<code translate="no" dir="ltr">subject.pods: {}</code>) for the <code translate="no" dir="ltr">NoOp</code> and <code translate="no" dir="ltr">DefaultNodeGateway</code> values of <code translate="no" dir="ltr">spec.action.kind</code>.</span></aside> <h3 id="create-noop-traffic-selector">Create a custom <code translate="no" dir="ltr">NoOp</code> TrafficSelector resource</h3> <ol> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">custom-non-masq-cidrs.yaml</code>:</p> 
+<pre>apiVersion: networking.gke.io/v2
+kind: TrafficSelector
+metadata:
+  name: custom-non-masq-cidrs
+spec:
+  action:
+    kind: NoOp
+  subject:
+    pods: {}
+  egress:
+    to:
+      ipBlock:
+        cidrs:
+        - CIDR_1
+        - CIDR_2
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">CIDR_1</var></code> and <code translate="no" dir="ltr"><var translate="no">CIDR_2</var></code> with the destination CIDR blocks that you want to exclude from IP masquerading. Leave the <code translate="no" dir="ltr">spec.priority</code> field unset. By default, this field uses a priority value of <code translate="no" dir="ltr">1000</code>. As a result, rules resolve by longest prefix match alongside the <code translate="no" dir="ltr">gnat-private-networks</code> TrafficSelector resource and your CloudNATGateway rules.</p>
+</li> <li>
+<p>Apply the manifest to your cluster:</p> 
+<pre>kubectl apply -f custom-non-masq-cidrs.yaml
+</pre>
+</li> </ol> <h3 id="edit-gnat-private-networks">Edit the GKE-managed private-network TrafficSelector resource</h3> <p>Alternatively, to modify or remove default non-masquerade destinations, edit only the <code translate="no" dir="ltr">spec.egress.to.ipBlock.cidrs</code> field in the <code translate="no" dir="ltr">gnat-private-networks</code> TrafficSelector resource:</p> 
+<pre>kubectl edit trafficselector gnat-private-networks
+</pre> <p>If your cluster migrated from an existing ConfigMap, edit that field in the <code translate="no" dir="ltr">gnat-custom-ranges</code> TrafficSelector resource instead.</p> <p>Don't change the <code translate="no" dir="ltr">priority</code>, <code translate="no" dir="ltr">subject</code>, or <code translate="no" dir="ltr">action</code> fields on the <code translate="no" dir="ltr">gnat-private-networks</code> or <code translate="no" dir="ltr">gnat-custom-ranges</code> TrafficSelector resources.</p> <h2 id="masquerade-specific-cidrs">Masquerade specific CIDRs to the node IP address</h2> <p>To force IP masquerading (SNAT to the node IP address) for specific destinations, create a TrafficSelector resource that sets the value of the <code translate="no" dir="ltr">spec.action.kind</code> field to <code translate="no" dir="ltr">DefaultNodeGateway</code> at the default priority value (<code translate="no" dir="ltr">1000</code>). For example, use this approach for a private on-premises subnet such as the <code translate="no" dir="ltr">10.200.0.0/24</code> CIDR block that would otherwise match a broader <code translate="no" dir="ltr">NoOp</code> range in the <code translate="no" dir="ltr">gnat-private-networks</code> TrafficSelector resource, like <code translate="no" dir="ltr">10.0.0.0/8</code>. Because both rules share a priority value of <code translate="no" dir="ltr">1000</code>, longest prefix match ensures the more specific <code translate="no" dir="ltr">/24</code> rule takes precedence.</p> <aside class="note"><strong>Note:</strong><span> To override an exact CIDR block that's already listed in the <code translate="no" dir="ltr">gnat-private-networks</code> TrafficSelector resource (for example, the <code translate="no" dir="ltr">192.168.0.0/16</code> CIDR block), either remove that CIDR block from the <code translate="no" dir="ltr">gnat-private-networks</code> TrafficSelector resource or set the <code translate="no" dir="ltr">spec.priority</code> field to a value between <code translate="no" dir="ltr">901</code> and <code translate="no" dir="ltr">999</code>.</span></aside> <ol> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">masquerade-specific-cidrs.yaml</code>:</p> 
+<pre>apiVersion: networking.gke.io/v2
+kind: TrafficSelector
+metadata:
+  name: masquerade-onprem-subnet
+spec:
+  action:
+    kind: DefaultNodeGateway
+  subject:
+    pods: {}
+  egress:
+    to:
+      ipBlock:
+        cidrs:
+        - CIDR
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">CIDR</var></code> with the destination CIDR block that you want to masquerade to the node IP address (for example, <code translate="no" dir="ltr">10.200.0.0/24</code>).</p>
+</li> <li>
+<p>Apply the manifest to your cluster:</p> 
+<pre>kubectl apply -f masquerade-specific-cidrs.yaml
+</pre>
+</li> </ol> <h2 id="verify">Verify your configuration</h2> <p>Verify that your TrafficSelector resources are active in the cluster:</p> 
+<pre>kubectl get trafficselectors -o wide
+</pre> <h2 id="clean-up">Clean up</h2> <aside class="warning"> <strong>Warning:</strong> While Granular NAT remains enabled, delete only the custom TrafficSelector resources that you created, by name. Never run the <code translate="no" dir="ltr">kubectl delete trafficselector --all</code> command. In Preview, GKE doesn't block deletion of GKE-managed <code translate="no" dir="ltr">gnat-*</code> TrafficSelector resources and doesn't re-create them automatically if you delete them, which can disrupt cluster connectivity. </aside> <p>To remove a custom TrafficSelector resource that you created, run the following command:</p> 
+<pre>kubectl delete trafficselector TRAFFIC_SELECTOR_NAME
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">TRAFFIC_SELECTOR_NAME</var></code> with the name of the custom TrafficSelector resource (for example, <code translate="no" dir="ltr">custom-non-masq-cidrs</code> or <code translate="no" dir="ltr">masquerade-onprem-subnet</code>).</p> <h2 id="whats-next">What's next</h2> <ul> <li><a href="configure-granular-nat">Configure GKE Granular NAT</a></li> <li><a href="../troubleshoot-networking">Troubleshoot GKE Dataplane V2</a></li> <li><a href="https://docs.cloud.google.com/nat/docs/overview">Learn about Cloud NAT architecture</a></li> </ul> <div class="_attribution">
+  <p class="_attribution-p">
+    &copy; Google LLC<br>Text licensed under the Creative Commons Attribution 4.0 License; code samples under the Apache License 2.0.<br>
+    <a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ip-masq-granular-nat" class="_attribution-link">https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ip-masq-granular-nat</a>
+  </p>
+</div>

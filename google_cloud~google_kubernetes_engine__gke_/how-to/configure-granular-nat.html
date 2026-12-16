@@ -1,0 +1,345 @@
+<h1>Configure GKE Granular NAT</h1>  <aside class="beta"> <p> <strong> Preview </strong> </p> <p> This feature is subject to the "Pre-GA Offerings Terms" in the General Service Terms section of the <a href="https://docs.cloud.google.com/terms/service-terms#1" track-type="commonIncludes">Service Specific Terms</a>. Pre-GA features are available "as is" and might have limited support. For more information, see the <a href="https://cloud.google.com/products/#product-launch-stages" track-type="commonIncludes">launch stage descriptions</a>. </p> </aside> <p>This document shows you how to configure Google Kubernetes Engine (GKE) Granular NAT to assign dedicated egress IP addresses to specific Kubernetes namespaces.</p> <p>With Granular NAT, you can configure specific source external IP addresses for public NAT, or you can configure specific source internal IP addresses for private NAT, powered by Cloud NAT gateways.</p> <p>To configure Granular NAT, you declare your routing policies using two cluster-scoped custom resources:</p> <ul> <li>
+<strong>CloudNATGateway</strong>: use this resource to provision a new public or private Cloud NAT gateway for your cluster or to configure your cluster to use an existing Cloud NAT gateway. The Cloud NAT gateway must be located in your cluster's region and VPC network.</li> <li>
+<strong>TrafficSelector</strong>: use this resource to define your egress routing rules by mapping source namespaces (<code translate="no" dir="ltr">namespaceSelector</code>) and destination CIDRs to a target CloudNATGateway.</li> </ul> <h2 id="before-you-begin">Before you begin</h2> <p>Before you configure GKE Granular NAT, complete the following prerequisites:</p> <ul> <li>
+<strong>Verify cluster requirements:</strong> verify that your VPC-native cluster is running GKE version 1.37.1-gke.2611000 or later with GKE Dataplane V2 enabled. GKE Granular NAT is supported on both Autopilot and Standard clusters, and on both regional and zonal clusters.</li> <li>
+<strong>Verify IAM permissions:</strong> <ul> <li>Verify that you have the Kubernetes Engine Admin (<code translate="no" dir="ltr">roles/container.admin</code>) role on the cluster to apply custom resources.</li> <li>
+<strong>If using Shared VPC:</strong> the host project administrator must grant your service project's GKE service agent (<code translate="no" dir="ltr">service-SERVICE_PROJECT_NUMBER@container-engine-robot.iam.gserviceaccount.com</code>) the Compute Network Admin (<code translate="no" dir="ltr">roles/compute.networkAdmin</code>) role in the IAM policy of the host project. This role allows GKE to create and manage the underlying Cloud NAT gateways, Cloud Routers, and IP addresses in the Shared VPC network. Standalone VPC networks don't require this manual grant.</li> </ul>
+</li> <li>
+<strong>Update firewall rules to include Link-Local IP addresses if necessary:</strong> before outbound packets leave a node, GKE Granular NAT translates their source IP address to a Link-Local address in the <code translate="no" dir="ltr">169.254.32.0/20</code> range. If your organization enforces strict custom firewall rules, verify that your rules accommodate this behavior: <ul> <li>
+<strong>Egress rules:</strong> avoid specifying a source parameter in egress allow rules whose targets are cluster nodes. If you do specify a source parameter, you must include the Link-Local address range (<code translate="no" dir="ltr">169.254.32.0/20</code>).</li> <li>
+<strong>Ingress rules:</strong> avoid specifying the destination parameter in ingress allow rules whose targets are cluster nodes. If you do specify a destination parameter, you must include the Link-Local address range (<code translate="no" dir="ltr">169.254.32.0/20</code>).</li> </ul>
+</li> <li>
+<strong>Intra-VPC traffic:</strong> ensure that TrafficSelector resources <em>don't</em> include destination CIDRs of subnet ranges within the cluster's VPC network or another VPC network connected using VPC Network Peering. Private NAT only provides connectivity <a href="https://docs.cloud.google.com/nat/docs/about-private-nat-for-ncc">for NCC spokes</a> or connectivity <a href="https://docs.cloud.google.com/nat/docs/about-hybrid-nat">using hybrid NAT</a>.</li> <li>
+<strong>VPC route requirements:</strong> for each CIDR to be handled by public NAT, the cluster's VPC network must include a static route whose destination range includes the CIDR and whose next hop is the default internet gateway.</li> </ul> <h2 id="limitations">Limitations</h2> <ul> <li>
+<strong>Namespace-level granularity:</strong> you can apply GKE Granular NAT policies only at the Kubernetes namespace level. For the preview release, you cannot select individual Pods or Service Accounts by using label selectors within a namespace.</li> <li>
+<strong>Gateway rule capacity:</strong> each Cloud NAT gateway supports up to 128 NAT rules, which lets you configure policies for up to 128 distinct GKE namespaces per gateway. If your cluster requires egress policies for more than 128 namespaces, you must provision additional gateways.</li> <li>
+<strong>Cloud NAT limitations:</strong> review the standard Cloud NAT limitations, as they also apply to your Granular NAT egress traffic. For more information, see the limitations for <a href="https://docs.cloud.google.com/nat/docs/set-up-manage-network-address-translation#limitations">Public NAT</a> and <a href="https://docs.cloud.google.com/nat/docs/private-nat#limitations">Private NAT</a>.</li> </ul> <h2 id="enable-granular-nat">Enable GKE Granular NAT on a cluster</h2> <p>You can enable Granular NAT when you create a new cluster, or you can update an existing cluster.</p> <aside class="warning"> <strong>Warning:</strong> During the Preview phase, enabling Granular NAT on an existing cluster recreates all node pools in the cluster to ensure a clean NAT state for all VMs. This operation can disrupt running workloads. </aside> <h3 id="create-cluster-with-granular-nat">Create a new cluster</h3> <div> <section><p class="_code-tab"><strong>Autopilot</strong></p>
+<p>To create a new cluster with Granular NAT and GKE Dataplane V2 enabled, run the following command:</p> 
+<pre data-language="">gcloud container clusters create-auto "CLUSTER_NAME" \
+    --LOCATION_FLAG="LOCATION" \
+    --network="VPC_NETWORK_NAME" \
+    --enable-granular-nat \
+    --network-suite=STANDARD
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_NAME</var></code>: the name of your new cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION_FLAG</var></code>: specify <code translate="no" dir="ltr">--region</code> for a regional cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION</var></code>: the Compute Engine region or zone for your cluster (for example, <code translate="no" dir="ltr">us-central1</code> or <code translate="no" dir="ltr">us-central1-a</code>).</li> <li>
+<code translate="no" dir="ltr"><var translate="no">VPC_NETWORK_NAME</var></code>: the name of your VPC network.</li> </ul></section> <section><p class="_code-tab"><strong>Standard</strong></p>
+<p>To create a new cluster with Granular NAT and GKE Dataplane V2 enabled, run the following command:</p> 
+<pre data-language="">gcloud container clusters create &lt;var&gt;CLUSTER_NAME&lt;/var&gt; \
+    --LOCATION_FLAG="LOCATION" \
+    --network="VPC_NETWORK_NAME" \
+    --enable-dataplane-v2 \
+    --enable-granular-nat \
+    --network-suite=STANDARD
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_NAME</var></code>: the name of your new cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION_FLAG</var></code>: specify <code translate="no" dir="ltr">--region</code> for a regional cluster or <code translate="no" dir="ltr">--zone</code> for a zonal cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION</var></code>: the Compute Engine region or zone for your cluster (for example, <code translate="no" dir="ltr">us-central1</code> or <code translate="no" dir="ltr">us-central1-a</code>).</li> <li>
+<code translate="no" dir="ltr"><var translate="no">VPC_NETWORK_NAME</var></code>: the name of your VPC network.</li> </ul></section> </div> <h3 id="update-granular-nat">Update an existing cluster</h3> <div> <section><p class="_code-tab"><strong>Autopilot</strong></p>
+<p>To enable Granular NAT on an existing Autopilot cluster, run the following commands in order:</p> <ol> <li>
+<p>If your cluster isn't already using the <code translate="no" dir="ltr">STANDARD</code> or <code translate="no" dir="ltr">ENTERPRISE</code> networking suite, update the networking suite first:</p> 
+<pre data-language="">gcloud container clusters update CLUSTER_NAME \
+    --LOCATION_FLAG="LOCATION" \
+    --network-suite=STANDARD
+</pre>
+</li> <li>
+<p>Enable Granular NAT:</p> 
+<pre data-language="">gcloud container clusters update CLUSTER_NAME \
+    --LOCATION_FLAG="LOCATION" \
+    --enable-granular-nat
+</pre>
+</li> </ol> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_NAME</var></code>: the name of your existing cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION_FLAG</var></code>: specify <code translate="no" dir="ltr">--region</code> if your existing cluster is regional or <code translate="no" dir="ltr">--zone</code> if it is zonal.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION</var></code>: the Compute Engine region or zone where your cluster is located.</li> </ul></section> <section><p class="_code-tab"><strong>Standard</strong></p>
+<p>To enable Granular NAT on an existing Standard cluster, run the following commands in order:</p> <ol> <li>
+<p>If your cluster isn't already using the <code translate="no" dir="ltr">STANDARD</code> or <code translate="no" dir="ltr">ENTERPRISE</code> networking suite, update the networking suite first:</p> 
+<pre data-language="">gcloud container clusters update CLUSTER_NAME \
+    --LOCATION_FLAG="LOCATION" \
+    --network-suite=STANDARD
+</pre>
+</li> <li>
+<p>Enable Granular NAT:</p> 
+<pre data-language="">gcloud container clusters update CLUSTER_NAME \
+    --LOCATION_FLAG="LOCATION" \
+    --enable-granular-nat
+</pre>
+</li> </ol> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_NAME</var></code>: the name of your existing cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION_FLAG</var></code>: specify <code translate="no" dir="ltr">--region</code> if your existing cluster is regional or <code translate="no" dir="ltr">--zone</code> if it is zonal.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION</var></code>: the Compute Engine region or zone where your cluster is located.</li> </ul></section> </div> <h2 id="configure-public-granular-nat">Configure public Granular NAT with static external egress IP addresses</h2> <p>Configure public Granular NAT when workloads in separate namespaces must present distinct, static public IP addresses to external third-party services, such as partner APIs or payment gateways that enforce strict IP address allowlists.</p> <ol> <li>
+<p>Create a regional Cloud Router for your Cloud NAT gateway. GKE does not automatically create the Cloud Router for you.</p> 
+<pre>gcloud compute routers create ROUTER_NAME \
+    --network=VPC_NETWORK_NAME \
+    --region=REGION
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">ROUTER_NAME</var></code>: the name of your new regional Cloud Router.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">VPC_NETWORK_NAME</var></code>: the name of your VPC network.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">REGION</var></code>: the Compute Engine region where your cluster is located (for example, <code translate="no" dir="ltr">us-central1</code>).</li> </ul>
+</li> <li>
+<p>Reserve static external IP addresses in the same region as your GKE cluster to allocate dedicated external egress IP addresses for your namespaces, as well as a default IP address for the gateway:</p> 
+<pre>gcloud compute addresses create nat-ip-default \
+    --region=REGION
+gcloud compute addresses create nat-ip-1 \
+    --region=REGION
+gcloud compute addresses create nat-ip-2 \
+    --region=REGION
+</pre> <p>Replace <code translate="no" dir="ltr">REGION</code> with the Compute Engine region where your cluster is located (for example, <code translate="no" dir="ltr">us-central1</code>).</p>
+</li> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">cloud-nat-public.yaml</code> to define a managed regional Cloud NAT gateway:</p> 
+<pre>kind: CloudNATGateway
+apiVersion: networking.gke.io/v1
+metadata:
+  name: cloud-nat-public-managed
+spec:
+  type: Public
+  cloudRouter:
+    name: projects/PROJECT_ID/regions/REGION/routers/ROUTER_NAME
+  publicNATOptions:
+    defaultExternalIPs:
+    - name: nat-ip-default
+  connectionOptions:
+    udpTimeoutSeconds: 30
+    tcpEstablishedTimeoutSeconds: 1200
+    tcpTransitoryTimeoutSeconds: 30
+    tcpTimeWaitSeconds: 120
+    icmpTimeoutSeconds: 30
+  portOptions:
+    minPortsPerVM: 32
+    maxPortsPerVM: 65536
+  logOptions:
+    enable: true
+    filter: ALL
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">PROJECT_ID</var></code>: your Google Cloud project ID.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">REGION</var></code>: the Compute Engine region where your cluster and Cloud Router are located.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">ROUTER_NAME</var></code>: the name of your Cloud Router.</li> </ul>
+</li> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">traffic-selectors-public.yaml</code> to map each target namespace to its designated public NAT IP address:</p> 
+<pre>kind: TrafficSelector
+apiVersion: networking.gke.io/v2
+metadata:
+  name: ns-red-public-route
+  annotations:
+    cloud.google.com/cloud-nat: '{"nat-external-ips":"nat-ip-1"}'
+spec:
+  action:
+    kind: CloudNATGateway
+    name: cloud-nat-public-managed
+  subject:
+    pods:
+      namespaceSelector:
+        matchLabels:
+          app: namespace-red-app
+  egress:
+    to:
+      ipBlock:
+        cidrs:
+        - 0.0.0.0/0
+---
+kind: TrafficSelector
+apiVersion: networking.gke.io/v2
+metadata:
+  name: ns-green-public-route
+  annotations:
+    cloud.google.com/cloud-nat: '{"nat-external-ips":"nat-ip-2"}'
+spec:
+  action:
+    kind: CloudNATGateway
+    name: cloud-nat-public-managed
+  subject:
+    pods:
+      namespaceSelector:
+        matchLabels:
+          app: namespace-green-app
+  egress:
+    to:
+      ipBlock:
+        cidrs:
+        - 0.0.0.0/0
+</pre> <p>In these manifests:</p> <ul> <li>The <code translate="no" dir="ltr">cloud.google.com/cloud-nat</code> annotation specifies which reserved static external IP address translates egress traffic for the matched namespace.</li> <li>The <code translate="no" dir="ltr">namespaceSelector.matchLabels</code> field matches the labels applied to your target Kubernetes namespaces.</li> <li>The <code translate="no" dir="ltr">egress.to.ipBlock.cidrs</code> list containing <code translate="no" dir="ltr">0.0.0.0/0</code> directs all outbound internet traffic through the designated Cloud NAT gateway.</li> </ul>
+</li> <li>
+<p>Apply both manifests to your cluster:</p> 
+<pre>kubectl apply -f cloud-nat-public.yaml -f traffic-selectors-public.yaml
+</pre>
+</li> </ol> <p>GKE automatically provisions the Cloud NAT gateway, configures the translation rules based on your namespace workload selectors, and assigns the reserved external IP addresses.</p> <h2 id="configure-private-granular-nat">Configure private Granular Cloud NAT for VPC or NCC connectivity</h2> <p>Use private Granular Cloud NAT to assign specific internal IP address ranges for workloads connecting to on-premises networks or to other VPC spokes on an NCC hub.</p> <ol> <li>
+<p>Create dedicated subnets with the <code translate="no" dir="ltr">PRIVATE_NAT</code> purpose in your VPC network:</p> 
+<pre>gcloud compute networks subnets create private-nat-subnet-1 \
+    --region=REGION \
+    --network=VPC_NETWORK_NAME \
+    --range=10.0.0.0/29 \
+    --purpose=PRIVATE_NAT
+
+gcloud compute networks subnets create private-nat-subnet-2 \
+    --region=REGION \
+    --network=VPC_NETWORK_NAME \
+    --range=10.0.1.0/29 \
+    --purpose=PRIVATE_NAT
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">REGION</var></code>: the Compute Engine region where your cluster is located.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">VPC_NETWORK_NAME</var></code>: the name of your VPC network.</li> </ul>
+</li> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">cloud-nat-private.yaml</code> to create a private CloudNATGateway resource:</p> 
+<pre>kind: CloudNATGateway
+apiVersion: networking.gke.io/v1
+metadata:
+  name: cloud-nat-private-managed
+spec:
+  type: Private
+  privateNATOptions:
+    # Optional: Specify hubLink only if you are routing traffic through Network Connectivity Center
+    hubLink: //networkconnectivity.googleapis.com/projects/PROJECT_ID/locations/global/hubs/HUB_NAME
+  cloudRouter:
+    name: projects/PROJECT_ID/regions/REGION/routers/ROUTER_NAME
+  connectionOptions:
+    udpTimeoutSeconds: 30
+    tcpEstablishedTimeoutSeconds: 1200
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">PROJECT_ID</var></code>: your Google Cloud project ID.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">HUB_NAME</var></code>: Optional. The name of your Network Connectivity Center Hub. Specify this only if you are routing traffic through Network Connectivity Center. If you are not using Network Connectivity Center, omit the <code translate="no" dir="ltr">privateNATOptions</code> block entirely.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">ROUTER_NAME</var></code>: the name of your Cloud Router.</li> </ul>
+</li> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">traffic-selectors-private.yaml</code> to create private TrafficSelector resources that map your namespaces to the private NAT gateway:</p> 
+<pre>kind: TrafficSelector
+apiVersion: networking.gke.io/v2
+metadata:
+  name: ns-red-private-route
+  annotations:
+    cloud.google.com/cloud-nat: '{"nat-subnet":"private-nat-subnet-1"}'
+spec:
+  action:
+    kind: CloudNATGateway
+    name: cloud-nat-private-managed
+  subject:
+    pods:
+      namespaceSelector:
+        matchLabels:
+          app: namespace-red-app
+  egress:
+    to:
+      ipBlock:
+        cidrs:
+        - 10.200.0.0/24
+---
+kind: TrafficSelector
+apiVersion: networking.gke.io/v2
+metadata:
+  name: ns-green-private-route
+  annotations:
+    cloud.google.com/cloud-nat: '{"nat-subnet":"private-nat-subnet-2"}'
+spec:
+  action:
+    kind: CloudNATGateway
+    name: cloud-nat-private-managed
+  subject:
+    pods:
+      namespaceSelector:
+        matchLabels:
+          app: namespace-green-app
+  egress:
+    to:
+      ipBlock:
+        cidrs:
+        - 10.200.1.0/24
+</pre>
+</li> <li>
+<p>Apply the private NAT configuration:</p> 
+<pre>kubectl apply -f cloud-nat-private.yaml -f traffic-selectors-private.yaml
+</pre>
+</li> </ol> <h2 id="reuse-existing-nat-gateway">Use an existing Cloud NAT gateway</h2> <p>If you manage multiple GKE clusters in the same VPC network or have clusters that share secondary Pod IP address ranges, you can configure Granular NAT to use an existing Cloud NAT gateway in the same region and VPC network. This configuration lets workloads across separate clusters present a unified pool of source external IP addresses when connecting to external endpoints.</p> <ol> <li>
+<p>List the existing Cloud NAT gateways in your region to identify an existing gateway's name, associated Cloud Router, and VPC network. The region and VPC network must match those used by the GKE clusters:</p> 
+<pre>gcloud beta compute routers nats list \
+    --router=ROUTER_NAME \
+    --region=REGION \
+    --format=yaml
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">ROUTER_NAME</var></code>: the name of the Cloud Router managing the existing gateway.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">REGION</var></code>: the Compute Engine region where your cluster and existing gateway are located (for example, <code translate="no" dir="ltr">us-central1</code>).</li> </ul>
+</li> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">cloud-nat-shared.yaml</code> to link your cluster to the existing gateway:</p> 
+<pre>kind: CloudNATGateway
+apiVersion: networking.gke.io/v1
+metadata:
+  name: cloud-nat-public-shared
+spec:
+  type: Public # type is a required field even for shared gateways. Can be either Public or Private.
+  gatewayName: SHARED_NAT_GATEWAY_NAME
+  cloudRouter:
+    name: projects/PROJECT_ID/regions/REGION/routers/ROUTER_NAME
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">SHARED_NAT_GATEWAY_NAME</var></code>: the name of the existing Cloud NAT gateway.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">PROJECT_ID</var></code>: your Google Cloud project ID.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">REGION</var></code>: the Compute Engine region where your cluster and existing gateway are located.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">ROUTER_NAME</var></code>: the name of the regional Cloud Router managing the existing gateway.</li> </ul>
+</li> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">traffic-selector-shared.yaml</code> to route outbound traffic from your namespace through the shared gateway:</p> 
+<pre>kind: TrafficSelector
+apiVersion: networking.gke.io/v2
+metadata:
+  name: ns-shared-public-route
+  annotations:
+    cloud.google.com/cloud-nat: '{"nat-external-ips":"NAT_IP_NAME"}'
+spec:
+  action:
+    kind: CloudNATGateway
+    name: cloud-nat-public-shared
+  subject:
+    pods:
+      namespaceSelector:
+        matchLabels:
+          app: NAMESPACE_APP_LABEL
+  egress:
+    to:
+      ipBlock:
+        cidrs:
+        - 0.0.0.0/0
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">NAT_IP_NAME</var></code>: the name of the reserved external static IP address configured on the shared gateway.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">NAMESPACE_APP_LABEL</var></code>: the label applied to your target Kubernetes namespace.</li> </ul>
+</li> <li>
+<p>Apply the manifests to each GKE cluster that needs to share the gateway:</p> 
+<pre>kubectl apply -f cloud-nat-shared.yaml -f traffic-selector-shared.yaml
+</pre> <p>Repeat this step on each cluster where workloads in the selected namespace must egress through the shared gateway.</p>
+</li> </ol> <h2 id="deactivate-granular-nat">Clean up and deactivate Granular NAT</h2> <p>To avoid ongoing billing charges and prevent orphaned Google Cloud resources, follow a strict order of operations when you remove Granular NAT from your cluster.</p> <aside class="warning"> <strong>Warning:</strong> Don't disable the Granular NAT feature on the cluster while TrafficSelector or CloudNATGateway custom resources still exist. If you disable the feature first, the controllers stop running, custom resources become stuck in a <code translate="no" dir="ltr">Terminating</code> state, and underlying Cloud NAT rules are not deleted. </aside> <p>To clean up Granular NAT resources, complete the following steps:</p> <ol> <li>
+<p><strong>Delete user-created TrafficSelector resources:</strong></p> <p>Delete the TrafficSelector custom resources that you created for your namespaces. Don't use the <code translate="no" dir="ltr">--all</code> flag, because deleting system-created selectors (such as <code translate="no" dir="ltr">gnat-intra-cluster</code> or <code translate="no" dir="ltr">gnat-default-internet</code>) can break cluster traffic.</p> 
+<pre>kubectl delete trafficselector SELECTOR_NAME
+</pre> <p>Replace <code translate="no" dir="ltr">SELECTOR_NAME</code> with the name of the TrafficSelector resource.</p> <p>The Granular NAT controllers coordinate with Google Cloud networking to delete the specific NAT rules and workload mappings associated with your namespaces.</p> <p>Verify that all TrafficSelector resources have completed termination before you proceed.</p>
+</li> <li>
+<p><strong>Delete CloudNATGateway resources:</strong></p> <p>Delete all CloudNATGateway custom resources in the cluster:</p> 
+<pre>kubectl delete cloudnatgateway --all
+</pre> <ul> <li>
+<strong>Managed gateways:</strong> GKE automatically deletes the underlying Cloud NAT gateway in Google Cloud after all translation rules are removed.</li> <li>
+<strong>Shared gateways:</strong> GKE cleans up the relevant NAT rules associated with your namespaces. GKE does not remove your cluster's secondary Pod IP address associations, and the shared Cloud NAT gateway remains active for other clusters.</li> </ul>
+</li> <li>
+<p><strong>Disable the feature on the cluster:</strong></p> <p>After all Granular NAT custom resources are completely removed, disable the feature on your cluster:</p> 
+<pre>gcloud container clusters update CLUSTER_NAME \
+    --location=LOCATION \
+    --no-enable-granular-nat
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_NAME</var></code>: the name of your cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION</var></code>: the Compute Engine region or zone where your cluster is located (for example, <code translate="no" dir="ltr">us-central1</code> or <code translate="no" dir="ltr">us-central1-a</code>).</li> </ul>
+</li> </ol> <h2 id="troubleshooting">Troubleshooting</h2> <p>If you experience connectivity issues, use the following methods to diagnose Granular NAT configuration and data plane failures.</p> <h3 id="verify_resource_status_and_logs">Verify resource status and logs</h3> <ul> <li>
+<p><strong>Inspect custom resource status:</strong> check for error conditions on your CloudNATGateway or TrafficSelector custom resources:</p> 
+<pre>kubectl describe cloudnatgateway GATEWAY_NAME
+kubectl describe trafficselector SELECTOR_NAME
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">GATEWAY_NAME</var></code>: the name of your CloudNATGateway resource.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">SELECTOR_NAME</var></code>: the name of your TrafficSelector` resource.</li> </ul>
+</li> <li>
+<p><strong>Review Cloud NAT rules:</strong> Verify that the GKE workload selector rules are active on the underlying Cloud NAT gateway:</p> 
+<pre>gcloud beta compute routers nats rules list \
+    --router=ROUTER_NAME \
+    --nat=NAT_NAME \
+    --region=REGION \
+    --format=yaml
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">ROUTER_NAME</var></code>: the name of your regional Cloud Router.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">NAT_NAME</var></code>: the name of your Cloud NAT gateway.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">REGION</var></code>: the Compute Engine region where your resources are located.</li> </ul>
+</li> <li><p><strong>Analyze Cloud NAT logs:</strong> if egress traffic is dropped or fails to translate, view the Cloud NAT log entries in Cloud Logging. Filter for the <code translate="no" dir="ltr">gke_workload_identity</code> field to correlate connection events directly to specific GKE namespaces.</p></li> </ul> <p>For more information about diagnosing general Cloud NAT errors, see <a href="https://docs.cloud.google.com/nat/docs/troubleshooting">Troubleshooting Cloud NAT</a>.</p> <h2 id="whats-next">What's next</h2> <ul> <li>Learn more about <a href="https://docs.cloud.google.com/nat/docs/overview">Cloud NAT overview</a>.</li> <li>Refer to <a href="../concepts/dataplane-v2">GKE Dataplane V2</a>.</li> </ul> <div class="_attribution">
+  <p class="_attribution-p">
+    &copy; Google LLC<br>Text licensed under the Creative Commons Attribution 4.0 License; code samples under the Apache License 2.0.<br>
+    <a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-granular-nat" class="_attribution-link">https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-granular-nat</a>
+  </p>
+</div>

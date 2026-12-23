@@ -57,35 +57,108 @@ AR_REGION=us-central1</pre> Replace <var translate="no">PROJECT_ID</var> with th
 <var translate="no">GITHUB_REPO</var>: the <a href="#identify-repo">GitHub repo name</a>
 </li> </ul> <p>If this is the first time using Cloud Run source deploys in this project, Cloud Run prompts you to create a default Artifact Registry repository.</p>
 </li> </ol> <h3 id="code-sample">Understand the code sample</h3> <p>The worker pool is configured with a Dockerfile that is based on the GitHub-created <a href="https://github.com/actions/runner">actions/runner</a> image:</p> <div class="github-docwidget-gitinclude-code"> 
-<pre>FROM ghcr.io/actions/actions-runner:2.332.0
+<pre>FROM ghcr.io/actions/actions-runner:2.339.1
 
-# Add scripts with right permissions.
+WORKDIR /home/runner
+
+# Remove passwordless sudo and extra groups, and keep the entrypoint root-owned.
+# Ubuntu's sudo package refuses removal without SUDO_FORCE_REMOVE when root has
+# no password.
 USER root
-# hadolint ignore=DL3045
-COPY start.sh start.sh
-RUN chmod +x start.sh
+COPY start.sh /usr/local/bin/start.sh
+RUN SUDO_FORCE_REMOVE=yes apt-get purge -y sudo \
+    &amp;&amp; rm -rf /etc/sudoers /etc/sudoers.d \
+    &amp;&amp; case " $(id -nG runner) " in *" sudo "*) deluser runner sudo ;; esac \
+    &amp;&amp; case " $(id -nG runner) " in *" docker "*) deluser runner docker ;; esac \
+    &amp;&amp; chmod 0700 /home/runner \
+    &amp;&amp; chown root:root /usr/local/bin/start.sh \
+    &amp;&amp; chmod 0755 /usr/local/bin/start.sh
 
-# Add start entrypoint with right permissions.
-USER runner
-ENTRYPOINT ["./start.sh"]</pre> </div> <p>This helper script runs when the container is started, registering itself to the configured repository as an ephemeral instance, using a token you create.</p> <div class="github-docwidget-gitinclude-code"> 
-<pre># Configure the current runner instance with URL, token and name.
-mkdir /home/docker/actions-runner &amp;&amp; cd /home/docker/actions-runner
-echo "GitHub Repo: ${GITHUB_REPO_URL} for ${RUNNER_PREFIX}-${RUNNER_SUFFIX}"
-./config.sh --unattended --url ${GITHUB_REPO_URL} --pat ${GH_TOKEN} --name ${RUNNER_NAME}
+# Drop back to the runner user (UID 1001) and use exec form so the entrypoint
+# is PID 1.
+USER 1001
+ENTRYPOINT ["/usr/local/bin/start.sh"]</pre> </div> <p>This helper script runs when the container is started, registering itself to the configured repository as an ephemeral instance, using a token you create.</p> <div class="github-docwidget-gitinclude-code"> 
+<pre>set -euo pipefail
 
-# Function to cleanup and remove runner from Github.
-cleanup() {
-   echo "Removing runner..."
-   ./config.sh remove --unattended --pat ${GH_TOKEN}
+if [[ -z "${GITHUB_REPO:-}" ]]; then
+  echo "error: GITHUB_REPO is required (expected owner/repo)." &gt;&amp;2
+  exit 1
+fi
+
+if [[ -z "${GITHUB_TOKEN:-}" ]]; then
+  echo "error: GITHUB_TOKEN is required." &gt;&amp;2
+  exit 1
+fi
+
+# Reject whitespace and control characters before sending GITHUB_TOKEN via curl.
+if (export LC_ALL=C &amp;&amp; [[ "${GITHUB_TOKEN}" == *[[:space:][:cntrl:]]* ]]); then
+  echo "error: GITHUB_TOKEN must not contain whitespace or control characters." &gt;&amp;2
+  exit 1
+fi
+
+# Validate owner/repo under the C locale to prevent path traversal.
+is_valid_repo() {
+  local repo="$1"
+  local repo_name="${repo#*/}"
+  local pattern='^[A-Za-z0-9]([A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$'
+
+  if [[ "${repo}" == *$'\r'* || "${repo}" == *$'\n'* ]]; then
+    return 1
+  fi
+  if [[ "${repo_name}" == "." || "${repo_name}" == ".." ]]; then
+    return 1
+  fi
+
+  (export LC_ALL=C &amp;&amp; [[ "${repo}" =~ ${pattern} ]])
 }
 
-# Trap signals.
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
+if ! is_valid_repo "${GITHUB_REPO}"; then
+  echo "error: invalid GITHUB_REPO; expected owner/repo." &gt;&amp;2
+  exit 1
+fi
 
-# Run the runner.
-./run.sh &amp; wait $!
-</pre> </div> <h3 id="use-worker-pool">Use the worker pool to accept jobs from GitHub actions</h3> <p>Your worker pool instance is ready to accept jobs from GitHub actions.</p> <p>If your repo doesn't already have any GitHub actions, follow the instructions in the <a href="https://docs.github.com/en/actions/get-started/quickstart#creating-your-first-workflow">quickstart for creating your first workflow</a>.</p> <p>If your repo has GitHub actions, verify that you completed the setup of your <a href="https://docs.github.com/en/actions/reference/runners/self-hosted-runners">self-hosted runner</a> by invoking a GitHub action on your repository.</p> <p>If your GitHub action doesn't use self-hosted runners, <a href="https://docs.github.com/en/actions/how-tos/hosting-your-own-runners/managing-self-hosted-runners/using-self-hosted-runners-in-a-workflow#using-default-labels-to-route-jobs">change your GitHub action's job</a> from <code translate="no" dir="ltr">runs-on</code> value to <code translate="no" dir="ltr">self-hosted</code>.</p> <p>Once you can configured an action to use the self-hosted runners, run the action.</p> <p>Confirm the <a href="https://docs.github.com/en/actions/get-started/quickstart#creating-your-first-workflow">action completes successfully</a> in the GitHub interface.</p> <h2 id="deploy-autoscaler">Deploy the autoscaler CREMA service</h2> <p>You deployed one worker in your original pool, which allows processing of one action at a time. Depending on your Continuous Integration (CI) usage, you might need to scale your pool to handle an influx of work to be done.</p> <p>Once you deploy the worker pool with an active GitHub runner, configure the CREMA autoscaler to provision worker instances based on the job status in the actions queue.</p> <p>This implementation listens for a <a href="https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_job"><code translate="no" dir="ltr">workflow_job</code></a> event. When you create a workflow job, it scales up the worker pool, and once the job is completed, scales it down again. It won't scale the pool beyond the maximum number of instances you configure, and scales to zero when all running jobs have completed.</p> <p>You can adapt CREMA based on your workloads.</p> <h3 id="configure">Configure the autoscaler</h3> <p>This tutorial uses the <a href="https://docs.cloud.google.com/secret-manager/parameter-manager">Parameter Manager</a> to store the YAML configuration file for CREMA.</p> <ol> <li>
+cd /home/runner
+
+GITHUB_REPO_URL="https://github.com/${GITHUB_REPO}"
+RUNNER_PREFIX="cloud-run-worker"
+RUNNER_SUFFIX="$(od -An -tx1 -N6 /dev/urandom | tr -d '[:space:]')"
+RUNNER_NAME="${RUNNER_PREFIX}-${RUNNER_SUFFIX}"
+
+# Exchange the access token over stdin so it stays out of process arguments.
+if ! REG_TOKEN="$(
+  printf 'Authorization: Bearer %s\n' "${GITHUB_TOKEN}" \
+    | curl -fsS --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 -X POST \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      -H @- \
+      "https://api.github.com/repos/${GITHUB_REPO}/actions/runners/registration-token" \
+    | jq -er '.token | select(type == "string" and length &gt; 0)'
+)"; then
+  echo "error: failed to retrieve a registration token for ${GITHUB_REPO}." &gt;&amp;2
+  exit 1
+fi
+
+unset GITHUB_TOKEN GH_TOKEN
+
+# Pass the short-lived registration token through the environment instead of argv.
+echo "Configuring ephemeral runner ${RUNNER_NAME} for ${GITHUB_REPO_URL}"
+ACTIONS_RUNNER_INPUT_TOKEN="${REG_TOKEN}" ./config.sh \
+  --unattended \
+  --url "${GITHUB_REPO_URL}" \
+  --name "${RUNNER_NAME}" \
+  --ephemeral \
+  --disableupdate
+
+unset REG_TOKEN ACTIONS_RUNNER_INPUT_TOKEN
+
+# Replace PID 1 so token variables do not remain in /proc/1/environ.
+exec env \
+  -u GITHUB_TOKEN \
+  -u GH_TOKEN \
+  -u REG_TOKEN \
+  -u ACTIONS_RUNNER_INPUT_TOKEN \
+  RUNNER_MANUALLY_TRAP_SIG=1 \
+  ./run.sh</pre> </div> <h3 id="use-worker-pool">Use the worker pool to accept jobs from GitHub actions</h3> <p>Your worker pool instance is ready to accept jobs from GitHub actions.</p> <p>If your repo doesn't already have any GitHub actions, follow the instructions in the <a href="https://docs.github.com/en/actions/get-started/quickstart#creating-your-first-workflow">quickstart for creating your first workflow</a>.</p> <p>If your repo has GitHub actions, verify that you completed the setup of your <a href="https://docs.github.com/en/actions/reference/runners/self-hosted-runners">self-hosted runner</a> by invoking a GitHub action on your repository.</p> <p>If your GitHub action doesn't use self-hosted runners, <a href="https://docs.github.com/en/actions/how-tos/hosting-your-own-runners/managing-self-hosted-runners/using-self-hosted-runners-in-a-workflow#using-default-labels-to-route-jobs">change your GitHub action's job</a> from <code translate="no" dir="ltr">runs-on</code> value to <code translate="no" dir="ltr">self-hosted</code>.</p> <p>Once you can configured an action to use the self-hosted runners, run the action.</p> <p>Confirm the <a href="https://docs.github.com/en/actions/get-started/quickstart#creating-your-first-workflow">action completes successfully</a> in the GitHub interface.</p> <h2 id="deploy-autoscaler">Deploy the autoscaler CREMA service</h2> <p>You deployed one worker in your original pool, which allows processing of one action at a time. Depending on your Continuous Integration (CI) usage, you might need to scale your pool to handle an influx of work to be done.</p> <p>Once you deploy the worker pool with an active GitHub runner, configure the CREMA autoscaler to provision worker instances based on the job status in the actions queue.</p> <p>This implementation listens for a <a href="https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_job"><code translate="no" dir="ltr">workflow_job</code></a> event. When you create a workflow job, it scales up the worker pool, and once the job is completed, scales it down again. It won't scale the pool beyond the maximum number of instances you configure, and scales to zero when all running jobs have completed.</p> <p>You can adapt CREMA based on your workloads.</p> <h3 id="configure">Configure the autoscaler</h3> <p>This tutorial uses the <a href="https://docs.cloud.google.com/secret-manager/parameter-manager">Parameter Manager</a> to store the YAML configuration file for CREMA.</p> <ol> <li>
 <p>Create a parameter in the Parameter Manager to store parameter versions for CREMA:</p> 
 <pre>PARAMETER_ID=crema-config
 PARAMETER_REGION=global

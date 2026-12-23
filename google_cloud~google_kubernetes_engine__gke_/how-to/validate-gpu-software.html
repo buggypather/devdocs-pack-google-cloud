@@ -1,0 +1,268 @@
+<h1>Validate GPU software stack compatibility</h1>  <aside class="beta"> <p> <strong> Preview — Version vector runtime validation </strong> </p> <p> This feature is subject to the "Pre-GA Offerings Terms" in the General Service Terms section of the <a href="https://docs.cloud.google.com/terms/service-terms#1" track-type="commonIncludes">Service Specific Terms</a>. Pre-GA features are available "as is" and might have limited support. For more information, see the <a href="https://cloud.google.com/products/#product-launch-stages" track-type="commonIncludes">launch stage descriptions</a>. </p> </aside> <p>To help you find software incompatibilities before they cause GPU workloads to fail, use version vector runtime validation in Google Kubernetes Engine (GKE). Version validation checks the versions of the GPU driver, CUDA, NCCL, GPUDirect networking components, and frameworks such as PyTorch against the GKE compatibility registry, and then writes a report to your container logs.</p> <p>This document shows you how to turn on version validation and read the report.</p> <p>Version validation supports the A3 (High, Edge, Mega, and Ultra), A4, A4X, and A4X Max <a href="https://docs.cloud.google.com/compute/docs/accelerator-optimized-machines">machine series</a>. On other machine series, validation is skipped.</p> <p>This document is intended for Platform admins and operators who want to standardize the AI/ML software stack across teams, and for Machine learning (ML) engineers who want to debug or qualify a container image. For more information about common roles and example tasks that we reference in Google Cloud content, see <a href="https://docs.cloud.google.com/kubernetes-engine/enterprise/docs/concepts/roles-tasks">Common GKE user roles and tasks</a>.</p> <p>Before you read this document, ensure that you're familiar with the following:</p> <ul> <li><a href="../concepts/gpus">About GPUs in GKE</a></li> <li><a href="https://docs.nvidia.com/deploy/cuda-compatibility/">CUDA compatibility</a></li> </ul> <p>Version validation also supports TPU nodes. For more information, see <a href="validate-tpu-software">Validate TPU software stack compatibility</a>.</p> <h2 id="how-it-works">How version validation works</h2> <p>Version validation runs inside your workload container. When the container first initializes a GPU, a validation library that's loaded through the <code translate="no" dir="ltr">LD_PRELOAD</code> environment variable intercepts the initialization and does the following:</p> <ol> <li>Detects the GPU machine type from the node's Compute Engine instance metadata.</li> <li>
+<p>Discovers the versions of the GPU software that are loaded in the container and on the node. These components include the following:</p> <ul> <li>The NVIDIA GPU driver</li> <li>The CUDA runtime and toolkit</li> <li>NCCL</li> <li>The GPUDirect-TCPX, GPUDirect-TCPXO, and gIB networking components</li> <li>Frameworks such as PyTorch </li> </ul>
+</li> <li><p>Compares the discovered versions against the GKE compatibility registry of supported version combinations, called <em>version vectors</em>, for that platform.</p></li> <li><p>Writes a compatibility report to the container's <code translate="no" dir="ltr">stderr</code> stream.</p></li> </ol> <h3 id="modes">Validation modes</h3> <p>You can run version validation in one of the following modes:</p> <table> <thead> <tr> <th></th> <th>Automatic mode</th> <th>Manual mode</th> </tr> </thead> <tbody> <tr> <th scope="row">How it works</th> <td>GKE preinstalls the validation package on GPU nodes. A mutating admission webhook injects the configuration into Pods that you label.</td> <td>You add an init container that copies the validation package from a container image into your Pod, and you set the environment variables yourself.</td> </tr> <tr> <th scope="row">Requirements</th> <td> <ul> <li>GKE version 1.37 or later</li> <li>A project on the Preview allowlist</li> <li>Container-Optimized OS (COS) node images</li> </ul> </td> <td>Any GKE version, in Autopilot or Standard clusters. No allowlist or labels are required.</td> </tr> <tr> <th scope="row">Validation package version</th> <td>Matches the GKE version of the node.</td> <td>Matches the image tag that you specify in your Pod manifest.</td> </tr> <tr> <th scope="row">Limitations</th> <td> <ul> <li>You can't enable or disable the <code translate="no" dir="ltr">VersionValidator</code> add-on by using the gcloud CLI or the GKE API. GKE enables the add-on automatically for projects on the Preview allowlist. For more information, see <a href="#cluster-requirements">Cluster requirements</a>.</li> <li>If you install GPU drivers yourself, for example by setting <code translate="no" dir="ltr">gpu-driver-version=disabled</code> or by using the <a href="gpu-operator">NVIDIA GPU Operator</a>, automatic mode might not find the GPU driver or might conflict with your driver installation. Automatic mode expects the GKE-managed driver at <code translate="no" dir="ltr">/usr/local/nvidia</code>. If no GPU driver is loaded on the node, validation reports the driver as <code translate="no" dir="ltr">N/A</code> and the workload continues.</li> <li>Namespaces that enforce the <code translate="no" dir="ltr">baseline</code> or <code translate="no" dir="ltr">restricted</code> <a href="https://kubernetes.io/docs/concepts/security/pod-security-standards/">Pod Security Standards</a> might reject mutated Pods, because the webhook adds a read-only <code translate="no" dir="ltr">hostPath</code> volume for the validation package.</li> </ul> </td> <td> <ul> <li>Version vectors are qualified only on COS node images.</li> <li>On Ubuntu node images, manual mode compares components with COS-qualified vectors, so expect partial matches. The CUDA runtime and GPU driver check still applies and can stop the workload.</li> <li>The COS version in the report header is inferred from the GKE version, not from the Ubuntu node image.</li> </ul> </td> </tr> <tr> <th scope="row">Use cases</th> <td>Validating all the workloads that use GPUs across a cluster, without changes to workload manifests.</td> <td>Validating a single workload on an existing cluster, debugging, or qualifying a new container image.</td> </tr> </tbody> </table> <p>In both modes, the validator writes reports only to the container's <code translate="no" dir="ltr">stderr</code> stream. GKE doesn't create Kubernetes events or metrics for validation results. </p>
+<h2 id="before_you_begin">Before you begin</h2> <p> Before you start, make sure that you have performed the following tasks: </p> <ul> <li> Enable the Google Kubernetes Engine API. </li> <a class="button button-primary" href="https://console.cloud.google.com/apis/enableflow" target="_blank"> Enable Google Kubernetes Engine API </a> <li>To use the Google Cloud CLI for this task, <a href="https://docs.cloud.google.com/sdk/docs/install">install</a> and then <a href="https://docs.cloud.google.com/sdk/docs/initialize">initialize</a> the gcloud CLI. If you previously installed the gcloud CLI, get the latest version by running the <code translate="no" dir="ltr">gcloud components update</code> command. Earlier gcloud CLI versions might not support running the commands in this document. <aside class="note"><b>Note:</b> For existing gcloud CLI installations, make sure to set the <code translate="no" dir="ltr">compute/region</code> <a href="https://docs.cloud.google.com/sdk/docs/properties#setting_properties">property</a>. If you use primarily zonal clusters, set the <code translate="no" dir="ltr">compute/zone</code> instead. By setting a default location, you can avoid errors in the gcloud CLI like the following: <code translate="no" dir="ltr">One of [--zone, --region] must be supplied: Please specify location</code>. You might need to specify the location in certain commands if the location of your cluster differs from the default that you set.</aside> </li> </ul> - Ensure that you have a cluster with GPU nodes. For more information, see <a href="gpus">Deploy GPU workloads in Standard clusters</a> or <a href="autopilot-gpus">Deploy GPU workloads in Autopilot clusters</a>. <aside class="caution"><strong>Caution:</strong><span> If the CUDA runtime that your workload loads is incompatible with the GPU driver on the node, version validation stops the workload with exit code <code translate="no" dir="ltr">1</code>. All other results are advisory, and the workload continues to run. For more information, see <a href="#report-statuses">Report status reference</a>. </span></aside> <h2 id="automatic-mode">Validate workloads in automatic mode</h2> <p>In automatic mode, GKE injects version validation into Pods that request GPUs and that meet one of the following conditions:</p> <ul> <li>The Pod has the <code translate="no" dir="ltr">cloud.google.com/gke-version-vector</code> label.</li> <li>The Pod runs on GPU nodes that have this label. <h3 id="request-access">Request access to the Preview</h3> <p>To use automatic mode, ask your Google Cloud account team to add your project number to the Preview allowlist.</p> <p>Manual mode doesn't require an allowlist. For instructions, see <a href="#manual-mode">Validate a workload in manual mode</a>.</p> <h3 id="cluster-requirements">Cluster requirements</h3> <p>Automatic mode requires a cluster that runs GKE version 1.37 or later.</p> <p>If your project is on the Preview allowlist, GKE automatically enables the <code translate="no" dir="ltr">VersionValidator</code> add-on in the following cases:</p> <ul> <li>When you create a cluster that runs version 1.37 or later.</li> <li>When you upgrade the control plane of an existing cluster to version 1.37 or later.</li> </ul> <p>You don't need to enable the add-on yourself. However, validation stays inactive until you add the <code translate="no" dir="ltr">cloud.google.com/gke-version-vector</code> label to a node pool or a Pod.</p> <h3 id="label">Label your workloads</h3> <p>To turn on validation, add the <code translate="no" dir="ltr">cloud.google.com/gke-version-vector</code> label. Select the tab for your cluster mode:</p> <div> <section><p class="_code-tab"><strong>Standard</strong></p>
+<p>In Standard clusters, you can label a node pool or a Pod.</p> <p><strong>Label a node pool</strong></p> <p>To validate all the Pods that use GPUs on a node pool, add the label when you create the GPU node pool, as in the following command:</p> 
+<pre data-language="">gcloud container node-pools create NODE_POOL_NAME \
+    --cluster=CLUSTER_NAME \
+    --location=LOCATION \
+    --machine-type=a3-highgpu-1g \
+    --accelerator=type=nvidia-h100-80gb,count=1,gpu-driver-version=latest \
+    --num-nodes=1 \
+    --node-labels=cloud.google.com/gke-version-vector=MODE
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">NODE_POOL_NAME</var></code>: the name of the new node pool.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">CLUSTER_NAME</var></code>: the name of your cluster.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">LOCATION</var></code>: the Compute Engine <a href="https://docs.cloud.google.com/compute/docs/regions-zones#available">location</a> of the control plane of your cluster. Provide a region for regional clusters, or a zone for zonal clusters. NVIDIA H100 80GB GPUs must be available in the zones where the cluster creates nodes. To identify an available location, see <a href="gpus#availability">Availability of GPUs by regions and zones</a>. </li> <li>
+<code translate="no" dir="ltr"><var translate="no">MODE</var></code>: the validation frequency. Use one of the following values: <ul> <li>
+<code translate="no" dir="ltr">always</code>: validates every Pod. Use this value for qualification testing, CI pipelines, single-Pod Jobs, and debugging.</li> <li>
+<code translate="no" dir="ltr">once</code>: validates one Pod for each workload controller, such as a Job or a Deployment, and skips sibling Pods for one hour. Use this value for large multi-node training Jobs and serving Deployments, where validating one Pod is sufficient. Because each webhook replica keeps its own cache, some sibling Pods might also be validated.</li> </ul>
+</li> </ul> <p>To label the nodes of an existing node pool, use the following <code translate="no" dir="ltr">kubectl</code> command:</p> 
+<pre data-language="">kubectl label nodes \
+    -l cloud.google.com/gke-nodepool=NODE_POOL_NAME \
+    cloud.google.com/gke-version-vector=MODE \
+    --overwrite
+</pre>
+<aside class="caution"><strong>Caution:</strong><span> Don't use the <code translate="no" dir="ltr">gcloud container node-pools update --node-labels</code> command to add this label to an existing node pool. GKE rejects updates to labels that have the reserved <code translate="no" dir="ltr">cloud.google.com/</code> prefix.</span></aside> <p>Labels that you add by using the <code translate="no" dir="ltr">kubectl</code> command don't apply to new nodes that the node pool creates later, for example during scale-up. For node pools that autoscale, label the Pod instead.</p> <p>Pods that rely on a node pool label must select that node pool explicitly by using the <code translate="no" dir="ltr">cloud.google.com/gke-nodepool</code> node selector. This selector is required because the webhook runs before the Kubernetes scheduler assigns the Pod to a node. Add the node selector to your Pod specification, as in the following example:</p> 
+<pre data-language="">spec:
+  nodeSelector:
+    cloud.google.com/gke-nodepool: NODE_POOL_NAME
+</pre> <p>If the selected node pool has no nodes when the Pod is admitted, the webhook uses the <code translate="no" dir="ltr">always</code> value.</p> <p><strong>Label a Pod</strong></p> <p>To validate a specific workload, add the label to the Pod metadata, or to the Pod template of a workload controller such as a Job or a Deployment. Pod labels work with node pools that scale from zero nodes, and don't require a node selector:</p> 
+<pre data-language="">metadata:
+  labels:
+    cloud.google.com/gke-version-vector: "MODE"
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">MODE</var></code> with <code translate="no" dir="ltr">always</code> or <code translate="no" dir="ltr">once</code>, as described earlier in this tab.</p></section> <section><p class="_code-tab"><strong>Autopilot</strong></p>
+<p>In Autopilot clusters, add the label to the Pod metadata, or to the Pod template of a workload controller such as a Job or a Deployment:</p> 
+<pre data-language="">metadata:
+  labels:
+    cloud.google.com/gke-version-vector: "MODE"
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">MODE</var></code> with the validation frequency. Use one of the following values:</p> <ul> <li>
+<code translate="no" dir="ltr">always</code>: validates every Pod. Use this value for qualification testing, CI pipelines, single-Pod Jobs, and debugging.</li> <li>
+<code translate="no" dir="ltr">once</code>: validates one Pod for each workload controller, such as a Job or a Deployment, and skips sibling Pods for one hour. Use this value for large multi-node training Jobs and serving Deployments, where validating one Pod is sufficient. Because each webhook replica keeps its own cache, some sibling Pods might also be validated.</li> </ul></section> </div> <h3 id="verify-injection">Verify that validation is configured</h3> <p>To verify that the webhook configured validation for a Pod, do the following:</p> <ol> <li>
+<p>Deploy your workload:</p> 
+<pre>kubectl apply -f WORKLOAD_FILE
+</pre>
+</li> <li>
+<p>Verify that the webhook added the validation environment variables to the Pod:</p> 
+<pre>kubectl get pod POD_NAME \
+    -o jsonpath='{.spec.containers[0].env}'
+</pre> <p>If the webhook added the validation environment variables, the output includes the <code translate="no" dir="ltr">LD_PRELOAD</code>, <code translate="no" dir="ltr">GKE_VERSION</code>, and <code translate="no" dir="ltr">VV_WORKLOAD_IMAGE_HASH</code> environment variables. The webhook doesn't modify init containers, so run this command for a workload container.</p>
+</li> </ol> <h2 id="manual-mode">Validate a workload in manual mode</h2> <p>In manual mode, you add the validation package to your Pod specification. Manual mode works in both Autopilot and Standard clusters, and doesn't require the <code translate="no" dir="ltr">cloud.google.com/gke-version-vector</code> label.</p> <p>To validate a workload, add the following fields to your Pod specification, or to the Pod template of a workload controller such as a Job or a Deployment. The required fields are in bold:</p> 
+<pre>spec:
+  initContainers:
+  - name: install-version-validator
+    image: gcr.io/gke-release/version-validator-package:IMAGE_TAG
+    command:
+    - /bin/cp
+    - /validator-package/libvv_hook.so
+    - /shared-validator/libvv_hook.so
+    volumeMounts:
+    - name: version-validator
+      mountPath: /shared-validator
+  containers:
+  - name: CONTAINER_NAME
+    env:
+    - name: LD_PRELOAD
+      value: /validator-package/libvv_hook.so
+    - name: VV_WORKLOAD_IMAGE_HASH
+      value: "WORKLOAD_ID"
+    - name: GKE_VERSION
+      value: "NODE_VERSION"
+    volumeMounts:
+    - name: version-validator
+      mountPath: /validator-package
+      readOnly: true
+  volumes:
+  - name: version-validator
+    emptyDir: {}
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">IMAGE_TAG</var></code>: an immutable tag of the validation package image, for example <code translate="no" dir="ltr">v2026.1117.1</code>. This tag points to a multi-architecture image that works on both x86 (AMD64) and Arm (ARM64) nodes. To find the available tags, go to the <a href="https://console.cloud.google.com/artifacts/docker/gke-release/us/gcr.io/version-validator-package" target="console"><code translate="no" dir="ltr">version-validator-package</code> image</a> in the Google Cloud console.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">CONTAINER_NAME</var></code>: the name of your workload container.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">WORKLOAD_ID</var></code>: any non-empty value that identifies your workload, for example <code translate="no" dir="ltr">pytorch-25.05-manual</code>. If this value is empty, validation is skipped without an error.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">NODE_VERSION</var></code>: optional. The <code translate="no" dir="ltr">kubelet</code> version of the node, without the leading <code translate="no" dir="ltr">v</code>, for example <code translate="no" dir="ltr">1.35.2-gke.1200000</code>. To find this value, run the <code translate="no" dir="ltr">kubectl get nodes</code> command and check the <code translate="no" dir="ltr">VERSION</code> column for the nodes where the Pod runs. To include the GKE and Container-Optimized OS versions in the comparison, set this value. Otherwise, omit the <code translate="no" dir="ltr">GKE_VERSION</code> variable.</li> </ul> <p>If your container already sets <code translate="no" dir="ltr">LD_PRELOAD</code>, add the validation library to the beginning of the existing value, separated by a colon (<code translate="no" dir="ltr">:</code>), as in the following example:</p> 
+<pre>- name: LD_PRELOAD
+  value: /validator-package/libvv_hook.so:/usr/local/tcpxo/lib64/libnccl-net.so
+</pre> <p>Optional: Instead of setting the <code translate="no" dir="ltr">LD_PRELOAD</code> and <code translate="no" dir="ltr">VV_WORKLOAD_IMAGE_HASH</code> environment variables, you can run your workload command through the <code translate="no" dir="ltr">vv_validate</code> wrapper, which sets both variables for you. The wrapper requires the whole <code translate="no" dir="ltr">/validator-package</code> directory, which includes the wrapper binary and required license files. To use the wrapper, do the following:</p> <ol> <li>
+<p>In the init container, replace the <code translate="no" dir="ltr">command</code> field with the following value to copy the whole directory instead of only <code translate="no" dir="ltr">libvv_hook.so</code>:</p> 
+<pre>command:
+- /bin/cp
+- -r
+- /validator-package/.
+- /shared-validator/
+</pre>
+</li> <li>
+<p>In the workload container, run your command through the wrapper:</p> 
+<pre>/validator-package/vv_validate -- COMMAND ARGS
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">COMMAND</var> <var translate="no">ARGS</var></code> with your workload command and its arguments.</p>
+</li> </ol> <h3 id="manual-mode-example">Example: Validate a PyTorch workload on x86 GPU nodes</h3> <p>To validate a PyTorch workload on GPU nodes that use the x86 (AMD64) architecture, do the following:</p> <ol> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">manual-vv-gpu-amd64.yaml</code>:</p> 
+<pre>apiVersion: v1
+kind: Pod
+metadata:
+  name: manual-vv-gpu-amd64
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    cloud.google.com/gke-accelerator: GPU_TYPE
+  initContainers:
+  - name: install-version-validator
+    image: gcr.io/gke-release/version-validator-package:v2026.1117.1
+    command:
+    - /bin/cp
+    - /validator-package/libvv_hook.so
+    - /shared-validator/libvv_hook.so
+    volumeMounts:
+    - name: version-validator
+      mountPath: /shared-validator
+  containers:
+  - name: workload
+    image: nvcr.io/nvidia/pytorch:25.05-py3
+    command:
+    - python3
+    - -c
+    - |
+      import torch
+      print("CUDA available:", torch.cuda.is_available())
+      print("Device:", torch.cuda.get_device_name(0))
+    env:
+    - name: LD_PRELOAD
+      value: /validator-package/libvv_hook.so
+    - name: VV_WORKLOAD_IMAGE_HASH
+      value: "pytorch-25.05-manual"
+    # Optional: the kubelet version of the node, without the leading "v".
+    # - name: GKE_VERSION
+    #   value: "NODE_VERSION"
+    resources:
+      limits:
+        nvidia.com/gpu: "1"
+    volumeMounts:
+    - name: version-validator
+      mountPath: /validator-package
+      readOnly: true
+  volumes:
+  - name: version-validator
+    emptyDir: {}
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">GPU_TYPE</var></code> with the GPU type of your nodes, such as <code translate="no" dir="ltr">nvidia-h100-80gb</code>.</p>
+</li> <li>
+<p>Deploy the Pod:</p> 
+<pre>kubectl apply -f manual-vv-gpu-amd64.yaml
+</pre>
+</li> <li><p>After the Pod completes, <a href="#view-report">view the validation report</a>.</p></li> </ol> <h3 id="manual-mode-example-arm">Example: Validate a PyTorch workload on Arm GPU nodes</h3> <p>To validate a PyTorch workload on GPU nodes that use the Arm (ARM64) architecture, such as A4X (NVIDIA GB200) and A4X Max (NVIDIA GB300), do the following:</p> <ol> <li>
+<p>Save the following manifest as <code translate="no" dir="ltr">manual-vv-gpu-arm64.yaml</code>:</p> 
+<pre>apiVersion: v1
+kind: Pod
+metadata:
+  name: manual-vv-gpu-arm64
+spec:
+  restartPolicy: Never
+  tolerations:
+  - key: kubernetes.io/arch
+    operator: Equal
+    value: arm64
+    effect: NoSchedule
+  - key: nvidia.com/gpu
+    operator: Exists
+    effect: NoSchedule
+  nodeSelector:
+    cloud.google.com/gke-accelerator: GPU_TYPE
+    kubernetes.io/arch: arm64
+  initContainers:
+  - name: install-version-validator
+    image: gcr.io/gke-release/version-validator-package:v2026.1117.1
+    command:
+    - /bin/cp
+    - /validator-package/libvv_hook.so
+    - /shared-validator/libvv_hook.so
+    volumeMounts:
+    - name: version-validator
+      mountPath: /shared-validator
+  containers:
+  - name: workload
+    image: nvcr.io/nvidia/pytorch:25.05-py3
+    command: ["python3", "-c", "import torch; torch.cuda.init(); print('GPU initialized')"]
+    env:
+    - name: LD_PRELOAD
+      value: /validator-package/libvv_hook.so
+    - name: VV_WORKLOAD_IMAGE_HASH
+      value: "pytorch-25.05-arm64-manual"
+    # Optional: the kubelet version of the node, without the leading "v".
+    # - name: GKE_VERSION
+    #   value: "NODE_VERSION"
+    resources:
+      limits:
+        nvidia.com/gpu: "4"
+    volumeMounts:
+    - name: version-validator
+      mountPath: /validator-package
+      readOnly: true
+  volumes:
+  - name: version-validator
+    emptyDir: {}
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">GPU_TYPE</var></code> with the GPU type of your Arm nodes, such as <code translate="no" dir="ltr">nvidia-gb200</code> or <code translate="no" dir="ltr">nvidia-gb300</code>.</p>
+</li> <li>
+<p>Deploy the Pod:</p> 
+<pre>kubectl apply -f manual-vv-gpu-arm64.yaml
+</pre>
+</li> <li><p>After the Pod completes, <a href="#view-report">view the validation report</a>.</p></li> </ol> <h2 id="dra">Validate workloads that use DRA</h2> <p>If you allocate GPUs by using dynamic resource allocation (DRA), you can validate your workloads in both modes:</p> <ul> <li>
+<p><strong>Automatic mode</strong>: the webhook modifies a container that references a resource claim in the <code translate="no" dir="ltr">resources.claims</code> field only if one of the following conditions is true:</p> <ul> <li>The name of the claim in the Pod's <code translate="no" dir="ltr">resourceClaims</code> field, or the name of the ResourceClaimTemplate or ResourceClaim that the claim references, contains the string <code translate="no" dir="ltr">gpu</code> or <code translate="no" dir="ltr">nvidia</code>, for example <code translate="no" dir="ltr">gpu-claim</code>. The match isn't case-sensitive.</li> <li>The Pod has the <code translate="no" dir="ltr">cloud.google.com/gke-nvidia-gpu-dra-driver: "true"</code> node selector.</li> </ul> <p>If neither condition is true, the webhook doesn't modify the container, and the container logs don't contain a validation report. To validate the container, include the string <code translate="no" dir="ltr">gpu</code> or <code translate="no" dir="ltr">nvidia</code> in the claim name.</p>
+</li> <li><p><strong>Manual mode</strong>: you don't need to make any changes. Validation starts when the workload opens a GPU device, regardless of how the GPU was allocated.</p></li> </ul> <p>The validation report doesn't include the version of the NVIDIA DRA driver.</p> <p>For more information, see <a href="../concepts/about-dynamic-resource-allocation">About dynamic resource allocation in GKE</a>.</p> <h2 id="view-report">View the validation report</h2> <p>The validator writes the report to the <code translate="no" dir="ltr">stderr</code> stream of the workload container. Report lines start with the <code translate="no" dir="ltr">[vv_hook]</code> prefix.</p> <ul> <li>
+<p>To view the report by using <code translate="no" dir="ltr">kubectl</code>, run the following command:</p> 
+<pre>kubectl logs POD_NAME -c CONTAINER_NAME
+</pre>
+</li> <li>
+<p>If the Pod no longer exists, query Cloud Logging with the following filter in the <a href="https://console.cloud.google.com/logs/query" target="console" track-type="tasks" track-name="consoleLink" track-metadata-position="body" track-metadata-end-goal="viewReport">Logs Explorer</a>:</p> 
+<pre>resource.type="k8s_container"
+resource.labels.cluster_name="CLUSTER_NAME"
+resource.labels.namespace_name="NAMESPACE"
+resource.labels.pod_name="POD_NAME"
+"[vv_hook]"
+</pre>
+</li> </ul> <h3 id="example-report">Example report</h3> <p>The following output shows a successful validation on an A3 High node:</p> 
+<pre>[vv_hook] Intercepted accelerator initialization! Running version validation...
+Inferred platform PLATFORM_A3_HIGH from instance metadata.
+====================================================================================================
+                     VERSION VECTOR VALIDATION REPORT (PLATFORM: PLATFORM_A3_HIGH)
+                        GKE VERSION: 1.35.2-gke.1200000 | COS VERSION: 125
+                                         STATUS: VALIDATED
+====================================================================================================
+Table 1: Current Discovery vs Best Matching Vector Spec
+----------------------------------------------------------------------------------------------------
+Component              | Expected (Spec)            | Actual (Discovered)              | Status
+----------------------------------------------------------------------------------------------------
+GPU Driver             | &gt;= 570.86.15               | 570.124.06                       | MATCH_VALID
+CUDA Max Version       | &gt;= 12.8                    | 12.8                             | MATCH_VALID
+CUDA Toolkit           | 12.8                       | 12.8                             | MATCH_VALID
+NCCL                   | 2.25.1                     | 2.25.1                           | MATCH_VALID
+PyTorch Container      | 25.05                      | 25.05                            | MATCH_VALID
+Target SM Arch         | sm_90                      | sm_90                            | MATCH_VALID
+TCPX Driver            | 3.1.12                     | 3.1.12                           | MATCH_VALID
+GKE Node/Control       | 1.35.2-gke.1200000         | 1.35.2-gke.1200000               | MATCH_VALID
+gVNIC Driver           | N/A                        |                                  | NODE_VALIDATION
+----------------------------------------------------------------------------------------------------
+...
+[vv_hook] Version validation SUCCESSFUL.
+</pre> <h3 id="report-statuses">Report status reference</h3> Version validation stops the workload only for the <code translate="no" dir="ltr">MISMATCH (CUDA Toolkit &gt; Driver Max)</code> and <code translate="no" dir="ltr">MISMATCH (GPU Driver &lt; CUDA 12.x Minimum)</code> report <code translate="no" dir="ltr">STATUS</code> values in the following table. If the validator detects the CUDA version only from static container metadata, rather than from a loaded CUDA runtime library, it logs a <code translate="no" dir="ltr">WARNING:</code> message instead of stopping the workload. <p>The <code translate="no" dir="ltr">STATUS</code> line in the report header shows the overall result:</p> <table> <thead> <tr> <th>Status</th> <th>Description</th> </tr> </thead> <tbody> <tr> <td><code translate="no" dir="ltr">VALIDATED</code></td> <td>All the discovered components match a qualified version vector in the compatibility registry. The report ends with <code translate="no" dir="ltr">Version validation SUCCESSFUL.</code> and the workload continues to run.</td> </tr> <tr> <td><code translate="no" dir="ltr">FULL_MATCH (100.0%)</code></td> <td>All the discovered components match a candidate version vector in the registry that isn't marked as qualified. The report ends with <code translate="no" dir="ltr">Version validation FULL_MATCH (100.0%) (advisory).</code> and the workload continues to run.</td> </tr> <tr> <td>
+<code translate="no" dir="ltr">PARTIAL_MATCH (<var translate="no">PERCENTAGE</var>%)</code><br> <code translate="no" dir="ltr">NO_MATCH (0.0%)</code>
+</td> <td>Some or all of the discovered components differ from the closest supported version vector. The report ends with an <code translate="no" dir="ltr">(advisory)</code> message and the workload continues to run.</td> </tr> <tr> <td><code translate="no" dir="ltr">UNKNOWN_PLATFORM (validation skipped)</code></td> <td>The validator couldn't read the instance metadata, or couldn't map it to a known GPU platform. The workload continues to run.</td> </tr> <tr> <td>
+<code translate="no" dir="ltr">MISMATCH (CUDA Toolkit &gt; Driver Max)</code><br> <code translate="no" dir="ltr">MISMATCH (GPU Driver &lt; CUDA 12.x Minimum)</code>
+</td> <td>The loaded CUDA runtime is incompatible with the GPU driver on the node. The workload stops with exit code <code translate="no" dir="ltr">1</code>. To resolve this issue, see <a href="../troubleshooting/gpus#workload-stopped-version-validation">Workload stopped by version validation</a>.</td> </tr> </tbody> </table> <p>The <code translate="no" dir="ltr">Status</code> column of the component table shows the result for each component:</p> <table> <thead> <tr> <th>Status</th> <th>Description</th> </tr> </thead> <tbody> <tr> <td><code translate="no" dir="ltr">MATCH_VALID</code></td> <td>The discovered version satisfies the supported version vector.</td> </tr> <tr> <td><code translate="no" dir="ltr">MATCH_RANGE</code></td> <td>The discovered version is within a supported range of versions.</td> </tr> <tr> <td><code translate="no" dir="ltr">MINOR_COMPAT</code></td> <td>The versions are compatible through <a href="https://docs.nvidia.com/deploy/cuda-compatibility/">CUDA minor version compatibility</a>. The report prints a <code translate="no" dir="ltr">NOTE:</code> message and the workload continues to run.</td> </tr> <tr> <td><code translate="no" dir="ltr">MISMATCH</code></td> <td>The discovered version differs from the supported version vector.</td> </tr> <tr> <td><code translate="no" dir="ltr">NODE_VALIDATION</code></td> <td>Informational data about the node, such as the gVNIC driver or Mellanox firmware.</td> </tr> </tbody> </table> <h2 id="turn-off">Turn off version validation</h2> <p>To stop validating workloads, follow the instructions for the mode that you use. The change applies to new Pods. Running Pods keep their configuration until you re-create them.</p> <h3 id="turn-off-automatic">Automatic mode</h3> <p>To turn off validation in automatic mode, remove the <code translate="no" dir="ltr">cloud.google.com/gke-version-vector</code> label. Select the tab for your cluster mode:</p> <div> <section><p class="_code-tab"><strong>Standard</strong></p>
+<ul> <li>
+<p>If you labeled a node pool, remove the label from the nodes:</p> 
+<pre data-language="">kubectl label nodes \
+    -l cloud.google.com/gke-nodepool=NODE_POOL_NAME \
+    cloud.google.com/gke-version-vector-
+</pre>
+</li> <li><p>If you labeled a Pod, remove the label from the Pod metadata or Pod template, and then redeploy the workload.</p></li> <li>
+<p>If you labeled a node pool and want to skip validation for only some workloads, set the label to <code translate="no" dir="ltr">"false"</code> in the Pod metadata or Pod template, and then redeploy the workload. The Pod label overrides the node pool label:</p> 
+<pre data-language="">metadata:
+  labels:
+    cloud.google.com/gke-version-vector: "false"
+</pre> <p>Ensure that you append "false" in quotation marks. Without quotation marks, YAML treats <code translate="no" dir="ltr">false</code> as a Boolean value, and the Kubernetes API server rejects it as a label value.</p>
+</li> </ul></section> <section><p class="_code-tab"><strong>Autopilot</strong></p>
+<p>Remove the label from the Pod metadata or Pod template, and then redeploy the workload.</p></section> </div> <h3 id="turn-off-manual">Manual mode</h3> <p>To turn off validation in manual mode, remove the init container, the volume, and the <code translate="no" dir="ltr">LD_PRELOAD</code> and <code translate="no" dir="ltr">VV_WORKLOAD_IMAGE_HASH</code> environment variables from your Pod specification, and then redeploy the workload.</p> <h2 id="whats_next">What's next</h2> <ul> <li><a href="validate-tpu-software">Validate TPU software stack compatibility</a></li> <li><a href="../troubleshooting/gpus">Troubleshoot GPUs in GKE</a></li> <li><a href="gpus#map-gke-cos-gpu">Learn about GPU driver versions in GKE</a></li> </ul>  </li>
+</ul><div class="_attribution">
+  <p class="_attribution-p">
+    &copy; Google LLC<br>Text licensed under the Creative Commons Attribution 4.0 License; code samples under the Apache License 2.0.<br>
+    <a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/validate-gpu-software" class="_attribution-link">https://docs.cloud.google.com/kubernetes-engine/docs/how-to/validate-gpu-software</a>
+  </p>
+</div>

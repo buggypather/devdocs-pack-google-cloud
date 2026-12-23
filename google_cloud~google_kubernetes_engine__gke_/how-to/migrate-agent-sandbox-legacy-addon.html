@@ -1,0 +1,465 @@
+<h1>Migrate from the legacy Agent Sandbox add-on to the open source controller</h1>  <p>If your Google Kubernetes Engine (GKE) cluster uses the legacy Agent Sandbox add-on, some GKE version upgrades can cause the cluster to reject requests to create sandboxes. To avoid this problem, migrate the cluster to the open source Agent Sandbox controller, which is the recommended way to run Agent Sandbox on GKE.</p> <p>Use this document to check whether your cluster uses the legacy add-on, convert your Agent Sandbox resources to the API version that the open source controller uses, and switch the cluster to the open source controller. This document also explains how to repair a cluster that was upgraded to GKE version 1.37.2-gke.1325000 or later before its resources were converted.</p> <p>This information is for Platform admins and operators who manage clusters that run Agent Sandbox workloads. For more information about the common roles and example tasks that we reference in Google Cloud content, see <a href="https://docs.cloud.google.com/kubernetes-engine/enterprise/docs/concepts/roles-tasks">Common GKE user roles and tasks</a>.</p> <p>If you're installing Agent Sandbox for the first time, don't use the legacy add-on. Instead, see <a href="how-install-agent-sandbox">Install Agent Sandbox on GKE</a>.</p> <h2 id="about">About the legacy add-on and the open source controller</h2> <p>You can run Agent Sandbox on a GKE cluster in one of the following ways:</p> <ul> <li><p><strong>Legacy add-on (not recommended)</strong>: GKE installs and manages the Agent Sandbox controller for you. If your cluster uses the legacy add-on, the add-on was turned on with the <code translate="no" dir="ltr">--enable-agent-sandbox</code> flag, either when the cluster was created or in a later cluster update.</p></li> <li><p><strong>Open source controller (recommended)</strong>: you install the Agent Sandbox controller yourself from the <a href="https://github.com/kubernetes-sigs/agent-sandbox">kubernetes-sigs/agent-sandbox</a> GitHub repository. The open source controller is generally available and works on any supported GKE version. After you migrate, you're responsible for upgrading the open source controller. For more information, see <a href="../concepts/machine-learning/agent-sandbox">About Agent Sandbox on GKE</a>.</p></li> </ul> <h3 id="why-multiple-steps">Why the migration takes multiple steps</h3> <p>Your Agent Sandbox resources, such as SandboxTemplate and SandboxClaim resources, are Kubernetes custom resources. Like other Kubernetes APIs, the Agent Sandbox API has versions, and each resource manifest names its API version in the <code translate="no" dir="ltr">apiVersion</code> field (for example, <code translate="no" dir="ltr">apiVersion: extensions.agents.x-k8s.io/v1beta1</code>). The Agent Sandbox API has the following two versions:</p> <ul> <li>
+<strong><code translate="no" dir="ltr">v1alpha1</code></strong>: the earlier, alpha version of the Agent Sandbox API.</li> <li>
+<strong><code translate="no" dir="ltr">v1beta1</code></strong>: the later, beta version of the Agent Sandbox API. Some fields changed between the two API versions, so a resource that's written for one API version doesn't always work with the other.</li> </ul> <p>The legacy add-on and the open source controller can use different API versions. Version 1.0.0 and later of the open source controller use only the <code translate="no" dir="ltr">v1beta1</code> API version. The API versions that the legacy add-on uses depend on the GKE version of the cluster's control plane, as shown in the following table:</p> <table> <thead> <tr> <th style="text-align: left">Control plane GKE version</th> <th style="text-align: left">API versions that the legacy add-on uses</th> </tr> </thead> <tbody> <tr> <td style="text-align: left">Earlier than 1.36.3-gke.1767000</td> <td style="text-align: left">
+<code translate="no" dir="ltr">v1alpha1</code> only.</td> </tr> <tr> <td style="text-align: left">1.36.3-gke.1767000 or later, but earlier than 1.37.2-gke.1325000</td> <td style="text-align: left">
+<code translate="no" dir="ltr">v1alpha1</code> and <code translate="no" dir="ltr">v1beta1</code>. The legacy add-on saves resources in the <code translate="no" dir="ltr">v1beta1</code> API version. Resources that were saved on an earlier GKE version stay saved in the <code translate="no" dir="ltr">v1alpha1</code> API version until you convert them.</td> </tr> <tr> <td style="text-align: left">1.37.2-gke.1325000 or later</td> <td style="text-align: left">
+<code translate="no" dir="ltr">v1beta1</code> only.</td> </tr> </tbody> </table> <p>Before you switch to the open source controller, every Agent Sandbox resource in the cluster must be saved in the <code translate="no" dir="ltr">v1beta1</code> API version. To convert a resource from the <code translate="no" dir="ltr">v1alpha1</code> API version to the <code translate="no" dir="ltr">v1beta1</code> API version, the legacy add-on must accept both API versions. The legacy add-on accepts both API versions only when the control plane runs GKE version 1.36.3-gke.1767000 or later, but earlier than 1.37.2-gke.1325000. For example, if your control plane runs GKE version 1.35, you upgrade the control plane to GKE version 1.36.3-gke.1767000 or a later 1.36 patch version, and then you convert your resources.</p> <p>If the control plane is upgraded to GKE version 1.37.2-gke.1325000 or later before you convert all of your resources, the cluster can reject requests to create sandboxes. To repair a cluster that's in this state, see <a href="#repair-stuck-crds">Repair stuck CustomResourceDefinitions</a>.</p> <h2 id="upgrade-requirements">Upgrade requirements for clusters that use the legacy add-on</h2> <p>Clusters that use the legacy add-on have the following upgrade requirements:</p> <ul> <li>
+<strong>Don't skip GKE version 1.36</strong>: if your control plane runs a GKE version earlier than 1.36.3-gke.1767000, don't upgrade the control plane directly to GKE version 1.37.2-gke.1325000 or later. First upgrade the control plane to GKE version 1.36.3-gke.1767000 or a later 1.36 patch version, and convert your resources while the control plane runs GKE version 1.36.</li> <li>
+<p><strong>GKE pauses some automatic upgrades</strong>: while the legacy add-on is turned on, GKE doesn't automatically upgrade the control plane in the following cases:</p> <ul> <li>From a version earlier than 1.36.3-gke.1767000 to 1.36.3-gke.1767000 or later.</li> <li>From a version earlier than 1.37.2-gke.1325000 to 1.37.2-gke.1325000 or later.</li> </ul> <p>This pause helps prevent workloads that use <code translate="no" dir="ltr">v1alpha1</code> from failing during an automatic upgrade. You upgrade the control plane manually, as described in this document.</p>
+</li> </ul> <h2 id="before-you-begin">Before you begin</h2> 
+<ul> <li>This document applies only to Autopilot and Standard clusters that use the legacy add-on. You check whether your cluster uses the legacy add-on after you set up your environment.</li> <li> <p> To get the permissions that you need to migrate a cluster from the legacy add-on to the open source controller, ask your administrator to grant you the following IAM roles on your project: </p> <ul> <li> Migrate the cluster: <a href="https://docs.cloud.google.com/iam/docs/roles-permissions/container#container.admin">Kubernetes Engine Admin </a> (<code translate="no" dir="ltr">roles/container.admin</code>) </li> </ul> <p> For more information about granting roles, see <a href="https://docs.cloud.google.com/iam/docs/granting-changing-revoking-access">Manage access to projects, folders, and organizations</a>. </p> <p> You might also be able to get the required permissions through <a href="https://docs.cloud.google.com/iam/docs/creating-custom-roles">custom roles</a> or other <a href="https://docs.cloud.google.com/iam/docs/roles-overview#predefined">predefined roles</a>. </p> </li> </ul> <h2 id="define-environment-variables">Define environment variables</h2> <p>Define environment variables used throughout this document by running the following commands:</p> 
+<pre>export CLUSTER_NAME="CLUSTER_NAME"
+export LOCATION="LOCATION"
+export AGENT_SANDBOX_VERSION="v1.0.6"
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr">CLUSTER_NAME</code>: the name of your cluster.</li> <li>
+<code translate="no" dir="ltr">LOCATION</code>: the Compute Engine region or zone (for example, <code translate="no" dir="ltr">us-central1</code> or <code translate="no" dir="ltr">us-central1-a</code>) of your cluster.</li> <li>
+<code translate="no" dir="ltr">AGENT_SANDBOX_VERSION</code>: the version of the open source controller to install. The steps in this document were tested with version 1.0.6. If you install a later version, check its release notes for changes that affect these steps. For the release notes, see <a href="https://github.com/kubernetes-sigs/agent-sandbox/releases">Agent Sandbox releases</a> on GitHub.</li> </ul> <h2 id="configure-kubectl">Configure <code translate="no" dir="ltr">kubectl</code> to communicate with your cluster</h2> <p>The steps in this document use the <code translate="no" dir="ltr">kubectl</code> command-line tool to read and change the Agent Sandbox resources in your cluster. To configure <code translate="no" dir="ltr">kubectl</code> to communicate with your cluster, run the following command:</p> 
+<pre>gcloud container clusters get-credentials ${CLUSTER_NAME} \
+    --location=${LOCATION}
+</pre> <h2 id="check-cluster">Check whether your cluster uses the legacy add-on</h2> <p>To confirm that this document applies to your cluster, and to find the migration path to follow, complete the following steps:</p> <ol> <li>
+<p>Check whether the legacy add-on is turned on:</p> 
+<pre>gcloud beta container clusters describe ${CLUSTER_NAME} \
+    --location=${LOCATION} \
+    --format="value(addonsConfig.agentSandboxConfig.enabled)"
+</pre> <p>If the output is <code translate="no" dir="ltr">True</code>, the cluster uses the legacy add-on. If the output is <code translate="no" dir="ltr">False</code> or empty, the cluster doesn't use the legacy add-on, and you don't need to follow this document.</p>
+</li> <li>
+<p>Get the GKE version of the cluster's control plane:</p> 
+<pre>gcloud container clusters describe ${CLUSTER_NAME} \
+    --location=${LOCATION} \
+    --format="value(currentMasterVersion)"
+</pre> <p>The output is similar to the following:</p> 
+<pre>1.35.2-gke.1269000
+</pre> <p>Note this version. You use the version to choose a migration path in the next section.</p>
+</li> </ol> <h2 id="choose-path">Choose a migration path</h2> <p>Find the GKE version of your control plane in the following list, and complete the listed sections in order. Two of the versions also have a fallback path, called the <em>direct path</em>, for clusters that can't follow the listed sections:</p> <ul> <li>
+<p><strong>Earlier than 1.36.3-gke.1767000</strong>:</p> <ol> <li><a href="#back-up">Back up your resources</a></li> <li><a href="#create-placeholder-warm-pools">Create placeholder warm pools</a></li> <li><a href="#upgrade-to-1-36">Upgrade the control plane to GKE version 1.36</a></li> <li><a href="#migrate-storage">Convert your resources to v1beta1</a></li> <li><a href="#switch-to-open-source">Switch to the open source controller</a></li> </ol> <p>If you can't upgrade the control plane to GKE version 1.36, follow the <a href="#switch-directly">direct path</a> instead.</p>
+</li> <li>
+<p><strong>1.36.3-gke.1767000 or later, but earlier than 1.37.2-gke.1325000</strong>:</p> <ol> <li><a href="#back-up">Back up your resources</a></li> <li><a href="#migrate-storage">Convert your resources to v1beta1</a></li> <li><a href="#switch-to-open-source">Switch to the open source controller</a></li> </ol>
+</li> <li>
+<p><strong>1.37.2-gke.1325000 or later</strong>:</p> <ol> <li><a href="#back-up">Back up your resources</a></li> <li><a href="#repair-stuck-crds">Repair stuck CustomResourceDefinitions</a></li> <li><a href="#switch-to-open-source">Switch to the open source controller</a></li> </ol> <p>If a CustomResourceDefinition doesn't serve the <code translate="no" dir="ltr">v1beta1</code> API version, follow the <a href="#switch-directly">direct path</a> instead. You check for this problem in the first step of <a href="#repair-stuck-crds">Repair stuck CustomResourceDefinitions</a>.</p>
+</li> </ul> <p>On each path, sandbox Pods that are already running keep running. However, new sandboxes can't start from the time that you turn off the legacy add-on until the open source controller is ready. In Autopilot clusters, this wait can take several minutes, because GKE might need to create a node for the controller. To reduce the effect on your workloads, switch to the open source controller during a maintenance window or a period of low traffic.</p> <h3 id="switch-directly">Fallback: Switch directly to the open source controller</h3> <p>The direct path is a fallback for clusters that can't follow the sections that are listed for their control plane version. Follow the direct path in the following situations:</p> <ul> <li>Your control plane runs a GKE version earlier than 1.36.3-gke.1767000, and you can't upgrade the control plane to GKE version 1.36.</li> <li>Your control plane runs GKE version 1.37.2-gke.1325000 or later, and a CustomResourceDefinition doesn't serve the <code translate="no" dir="ltr">v1beta1</code> API version, as described in <a href="#repair-stuck-crds">Repair stuck CustomResourceDefinitions</a>.</li> </ul> <p>On the direct path, you delete the four Agent Sandbox CustomResourceDefinitions instead of converting your resources.</p> <aside class="caution"><strong>Caution:</strong><span> Deleting the four Agent Sandbox CustomResourceDefinitions deletes all of your Sandbox, SandboxTemplate, SandboxWarmPool, and SandboxClaim resources, and stops every running sandbox. After you install the open source controller, you re-create the resources from your backup.</span></aside> <p>To switch directly, <a href="#back-up">back up your resources</a>, and then follow the steps for the direct path in <a href="#switch-to-open-source">Switch to the open source controller</a>.</p> <h3 id="stay-on-addon">Keep the legacy add-on</h3> <p>Keeping the legacy add-on isn't recommended. If you keep the legacy add-on, you still need to convert your resources before the control plane is upgraded to GKE version 1.37.2-gke.1325000 or later. You also need to update an admission policy of the legacy add-on yourself. If you skip these steps, the cluster can reject requests to create sandboxes, or the admission policy stops checking your Sandbox resources.</p> <p>To keep the legacy add-on, follow the path for your control plane version through <a href="#migrate-storage">Convert your resources to v1beta1</a>. Then upgrade the control plane to GKE version 1.37.2-gke.1325000 or later instead of switching to the open source controller.</p> <p>If you keep the legacy add-on, also check the <code translate="no" dir="ltr">sandbox-hardening-policy</code> admission policy of the legacy add-on after you convert your resources. GKE version 1.36.3-gke.1767000 created this policy to check only <code translate="no" dir="ltr">v1alpha1</code> resources, and GKE doesn't update the policy after it creates the policy. After the control plane is upgraded to GKE version 1.37.2-gke.1325000 or later, a policy that checks only <code translate="no" dir="ltr">v1alpha1</code> resources doesn't check your <code translate="no" dir="ltr">v1beta1</code> Sandbox resources. To check the policy, complete the following steps:</p> <ol> <li>
+<p>View the API versions that the policy checks:</p> 
+<pre>kubectl get validatingadmissionpolicy sandbox-hardening-policy \
+    -o jsonpath='{.spec.matchConstraints.resourceRules[*].apiVersions}'
+</pre> <p>If the command returns a <code translate="no" dir="ltr">NotFound</code> error, the policy doesn't exist in your cluster, and you don't need to change it.</p>
+</li> <li>
+<p>If the output lists <code translate="no" dir="ltr">v1alpha1</code>, change every <code translate="no" dir="ltr">apiVersions</code> value under <code translate="no" dir="ltr">spec.matchConstraints.resourceRules</code> from <code translate="no" dir="ltr">["v1alpha1"]</code> to <code translate="no" dir="ltr">["v1beta1"]</code>. To edit the policy, run the following command:</p> 
+<pre>kubectl edit validatingadmissionpolicy sandbox-hardening-policy
+</pre>
+</li> </ol> <h2 id="back-up">Back up your resources</h2> <p>Before you change the cluster, back up your Agent Sandbox resources so that you can re-create them if a later step fails:</p> <ol> <li>
+<p>Back up your SandboxTemplate, SandboxWarmPool, and SandboxClaim resources:</p> 
+<pre>kubectl get sandboxtemplates,sandboxwarmpools,sandboxclaims \
+    --all-namespaces -o yaml &gt; agent-sandbox-v1alpha1-backup.yaml
+</pre> <p>This command doesn't back up Sandbox resources that a SandboxClaim or a SandboxWarmPool created, because the controller creates new Sandbox resources when you restore the SandboxClaim or SandboxWarmPool.</p> <p>If your control plane runs GKE version 1.37.2-gke.1325000 or later and this command returns a conversion error, continue to the next section. You take a complete backup in <a href="#repair-stuck-crds">Repair stuck CustomResourceDefinitions</a>.</p>
+</li> <li>
+<p>If you created Sandbox resources directly, without a SandboxClaim or a SandboxWarmPool, back up those Sandbox resources:</p> 
+<pre>kubectl get sandboxes --all-namespaces \
+    -o yaml &gt; agent-sandbox-sandboxes-backup.yaml
+</pre> <p>This command backs up every Sandbox resource, including the Sandbox resources that a SandboxClaim or a SandboxWarmPool created. If you restore Sandbox resources from this backup file, re-create only the Sandbox resources that don't have a <code translate="no" dir="ltr">metadata.ownerReferences</code> field. These Sandbox resources are the ones that you created directly.</p>
+</li> <li>
+<p>If your control plane runs a GKE version earlier than 1.37.2-gke.1325000, download the migration script. The migration script, <code translate="no" dir="ltr">migrate.sh</code>, is part of version 0.5.6 of the Agent Sandbox project on GitHub. Later sections use the migration script to create placeholder warm pools and to convert your resources. The migration script runs with your cluster administrator permissions, so review what the script does before you run it. To download, check, and prepare the migration script, complete the following steps:</p> <ol> <li>
+<p>Download the migration script:</p> 
+<pre>curl -fsSLO https://raw.githubusercontent.com/kubernetes-sigs/agent-sandbox/211b7579cabed9460c1a692eb687084ff4c5879d/helm/files/migrate.sh
+</pre> <p>The URL in this command points to the commit that's tagged <code translate="no" dir="ltr">v0.5.6</code>, so the file that you download doesn't change. If the command returns an error, check your network connection, and then run the command again.</p>
+</li> <li>
+<p>Verify the checksum of the migration script:</p> 
+<pre>echo "a8447bff26d5df6c7e3eacbae0a257f61ccfa26ff184ded49b618a99b792cf9a  migrate.sh" | sha256sum --check
+</pre> <p>The output is the following:</p> 
+<pre>migrate.sh: OK
+</pre> <p>If the output is different, don't run the migration script. Delete the <code translate="no" dir="ltr">migrate.sh</code> file, and then download the migration script again.</p>
+</li> <li><p>Open the <code translate="no" dir="ltr">migrate.sh</code> file, and review what the migration script does.</p></li> <li>
+<p>Make the migration script executable:</p> 
+<pre>chmod +x migrate.sh
+</pre>
+</li> </ol>
+</li> </ol> <h2 id="create-placeholder-warm-pools">Create placeholder warm pools</h2> <p>Complete this section only if your control plane runs a GKE version earlier than 1.36.3-gke.1767000.</p> <p>In the <code translate="no" dir="ltr">v1alpha1</code> API version, a SandboxClaim can start a sandbox directly from a SandboxTemplate. In the <code translate="no" dir="ltr">v1beta1</code> API version, every SandboxClaim must reference a SandboxWarmPool in its <code translate="no" dir="ltr">spec.warmPoolRef.name</code> field. To keep SandboxClaims that start sandboxes directly from a SandboxTemplate working after the conversion, the migration script creates a <em>placeholder warm pool</em> for each of these SandboxClaims. A placeholder warm pool is a SandboxWarmPool that has zero replicas, so it doesn't run Pods or add compute costs.</p> <aside class="special"><strong>Important:</strong><span> Create placeholder warm pools before you upgrade the control plane to GKE version 1.36.3-gke.1767000 or later. After the upgrade, the <code translate="no" dir="ltr">v1beta1</code> API version doesn't show which SandboxTemplate each SandboxClaim references, so the migration script can't create placeholder warm pools.</span></aside> <p>To create placeholder warm pools, complete the following steps:</p> <ol> <li>
+<p>Preview the placeholder warm pools that the migration script creates. The <code translate="no" dir="ltr">--dry-run</code> flag lists the changes without making them. To preview the changes, run the following command:</p> 
+<pre>./migrate.sh --phase=bootstrap --dry-run
+</pre> <p>Review the list of changes in the output before you continue.</p>
+</li> <li>
+<p>Create the placeholder warm pools:</p> 
+<pre>./migrate.sh --phase=bootstrap
+</pre>
+</li> <li>
+<p>Verify that the placeholder warm pools exist:</p> 
+<pre>kubectl get sandboxwarmpools --all-namespaces \
+    -o custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,REPLICAS:.spec.replicas,SHADOW:.metadata.annotations.agents\.x-k8s\.io/migration-shadow"
+</pre> <p>In the output, each placeholder warm pool has <code translate="no" dir="ltr">0</code> in the <code translate="no" dir="ltr">REPLICAS</code> column and <code translate="no" dir="ltr">true</code> in the <code translate="no" dir="ltr">SHADOW</code> column.</p>
+</li> </ol> <p>Keep each placeholder warm pool for as long as a SandboxClaim references the placeholder warm pool. If you delete a SandboxWarmPool that a SandboxClaim references, the SandboxClaim stops working.</p> <h2 id="upgrade-to-1-36">Upgrade the control plane to GKE version 1.36</h2> <p>Complete this section only if your control plane runs a GKE version earlier than 1.36.3-gke.1767000.</p> <p>To convert your resources, the control plane must run GKE version 1.36.3-gke.1767000 or later, but earlier than 1.37.2-gke.1325000. To upgrade the control plane, complete the following steps:</p> <ol> <li>
+<p>Upgrade the control plane:</p> 
+<pre>gcloud container clusters upgrade ${CLUSTER_NAME} \
+    --location=${LOCATION} \
+    --master \
+    --cluster-version="CLUSTER_VERSION"
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">CLUSTER_VERSION</var></code> with GKE version 1.36.3-gke.1767000 or a later 1.36 patch version that's available in your cluster's release channel. Don't specify GKE version 1.37 or later.</p> <p>Sandbox Pods that are already running don't restart during the upgrade. After the upgrade, the legacy add-on runs a <em>conversion webhook</em>, which is a component that converts resources between <code translate="no" dir="ltr">v1alpha1</code> and <code translate="no" dir="ltr">v1beta1</code>. The conversion webhook listens on port <code translate="no" dir="ltr">9447</code>. Because of the conversion webhook, your <code translate="no" dir="ltr">v1alpha1</code> resources keep working until you convert those resources.</p>
+</li> <li>
+<p>Verify that the control plane runs the version that you specified:</p> 
+<pre>gcloud container clusters describe ${CLUSTER_NAME} \
+    --location=${LOCATION} \
+    --format="value(currentMasterVersion)"
+</pre> <p>The output is the GKE version that you specified in the previous step.</p>
+</li> </ol> <h2 id="migrate-storage">Convert your resources to v1beta1</h2> <p>Complete this section if your control plane runs GKE version 1.36.3-gke.1767000 or later, but earlier than 1.37.2-gke.1325000.</p> <p>Resources that were saved before the control plane was upgraded to GKE version 1.36.3-gke.1767000 or later are still saved as <code translate="no" dir="ltr">v1alpha1</code>. In this section, you convert these resources to <code translate="no" dir="ltr">v1beta1</code>. Then you update the four Agent Sandbox CustomResourceDefinitions to record that no resources are saved as <code translate="no" dir="ltr">v1alpha1</code>.</p> <p>To convert your resources, complete the following steps:</p> <ol> <li><p>Make sure that every SandboxTemplate meets the <a href="how-install-agent-sandbox#deployment-requirements">deployment requirements</a>. When the migration script converts a SandboxTemplate, the admission policies of the legacy add-on check the SandboxTemplate and reject the SandboxTemplate if it doesn't meet the requirements.</p></li> <li>
+<p>Convert your saved resources to <code translate="no" dir="ltr">v1beta1</code>.</p> <aside class="warning"><strong>Warning:</strong><span> You can't undo this step. GKE versions earlier than 1.36.3-gke.1767000 can't read resources that are saved as <code translate="no" dir="ltr">v1beta1</code>. After you convert your resources, you can't downgrade the control plane to a version earlier than 1.36.3-gke.1767000. Before you run the migration script, make sure that you <a href="#back-up">backed up your resources</a>.</span></aside> <p>To refresh the <code translate="no" dir="ltr">kubectl</code> credentials for the cluster and run the migration script, run the following commands:</p> 
+<pre>gcloud container clusters get-credentials ${CLUSTER_NAME} \
+    --location=${LOCATION}
+./migrate.sh --phase=migrate
+</pre> <p>If the migration script returns a <code translate="no" dir="ltr">connection refused</code> error for port <code translate="no" dir="ltr">9447</code> shortly after the control plane upgrade, the conversion webhook might still be starting. Wait one to two minutes, and then run the migration script again.</p>
+</li> <li>
+<p>Update your manifests, client code, controllers, and custom ValidatingAdmissionPolicy resources to use <code translate="no" dir="ltr">v1beta1</code>. The migration script converts only the resources that are saved in the cluster, so you must make the following changes yourself:</p> <ul> <li>
+<strong>API version</strong>: use <code translate="no" dir="ltr">agents.x-k8s.io/v1beta1</code> for Sandbox resources, and <code translate="no" dir="ltr">extensions.agents.x-k8s.io/v1beta1</code> for SandboxTemplate, SandboxWarmPool, and SandboxClaim resources.</li> <li>
+<strong>SandboxClaim</strong>: set the <code translate="no" dir="ltr">spec.warmPoolRef.name</code> field to the name of a SandboxWarmPool. In the <code translate="no" dir="ltr">v1beta1</code> API version, a SandboxClaim can't start a sandbox directly from a SandboxTemplate.</li> <li>
+<strong>Sandbox</strong>: set the <code translate="no" dir="ltr">spec.operatingMode</code> field to <code translate="no" dir="ltr">Running</code> or <code translate="no" dir="ltr">Suspended</code>. The <code translate="no" dir="ltr">v1beta1</code> API version doesn't have the <code translate="no" dir="ltr">spec.replicas</code> field.</li> </ul>
+</li> <li>
+<p>Delete the <code translate="no" dir="ltr">v1alpha1</code> admission policy of the legacy add-on, if the policy exists. This policy is a ValidatingAdmissionPolicy named <code translate="no" dir="ltr">secure-sandbox-policy</code>, and it checks only <code translate="no" dir="ltr">v1alpha1</code> resources. On GKE version 1.36.3-gke.1767000 and later, the <code translate="no" dir="ltr">sandbox-core-policy</code> and <code translate="no" dir="ltr">sandbox-hardening-policy</code> policies replace the <code translate="no" dir="ltr">secure-sandbox-policy</code> policy. If you keep the <code translate="no" dir="ltr">secure-sandbox-policy</code> policy unchanged, then after the control plane is upgraded to GKE version 1.37.2-gke.1325000 or later, the policy either blocks the creation of Sandbox resources or stops checking Sandbox resources, as described in <a href="#fix-old-policy">Update the v1alpha1 admission policy</a>.</p> <p>To delete the policy, complete the following steps:</p> <ol> <li>
+<p>Check whether the <code translate="no" dir="ltr">secure-sandbox-policy</code> policy exists:</p> 
+<pre>kubectl get validatingadmissionpolicy secure-sandbox-policy
+</pre> <p>If the command returns a <code translate="no" dir="ltr">NotFound</code> error, the policy doesn't exist in your cluster. Skip the rest of this step.</p>
+</li> <li><p>If you customized the <code translate="no" dir="ltr">secure-sandbox-policy</code> policy and want to keep your customizations, don't delete the policy. Instead, change every <code translate="no" dir="ltr">apiVersions</code> value in the policy from <code translate="no" dir="ltr">["v1alpha1"]</code> to <code translate="no" dir="ltr">["v1beta1"]</code>, as described in <a href="#fix-old-policy">Update the v1alpha1 admission policy</a>. Skip the rest of this step.</p></li> <li>
+<p>Delete the policy and its binding:</p> 
+<pre>kubectl delete validatingadmissionpolicybinding \
+    secure-sandbox-binding --ignore-not-found
+kubectl delete validatingadmissionpolicy secure-sandbox-policy
+</pre>
+</li> </ol>
+</li> <li>
+<p>Verify that the cluster can read all four types of Agent Sandbox resources as <code translate="no" dir="ltr">v1beta1</code>, and that every SandboxClaim references a SandboxWarmPool:</p> 
+<pre>for res in \
+    sandboxwarmpools.v1beta1.extensions.agents.x-k8s.io \
+    sandboxtemplates.v1beta1.extensions.agents.x-k8s.io \
+    sandboxes.v1beta1.agents.x-k8s.io \
+    sandboxclaims.v1beta1.extensions.agents.x-k8s.io; do
+  kubectl get "${res}" --all-namespaces
+done
+
+kubectl get sandboxclaims.v1beta1.extensions.agents.x-k8s.io \
+    --all-namespaces \
+    -o custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,WARMPOOL:.spec.warmPoolRef.name"
+</pre> <p>The <code translate="no" dir="ltr">for</code> loop lists your resources of each type, and it doesn't return errors if the conversion succeeded. The last command lists each SandboxClaim and the SandboxWarmPool that the SandboxClaim references. The output of the last command is similar to the following:</p> 
+<pre>NAMESPACE   NAME            WARMPOOL
+default     sandbox-claim   python-runtime-warmpool
+</pre> <p>In the output, make sure that every row has a value in the <code translate="no" dir="ltr">WARMPOOL</code> column. If a row has <code translate="no" dir="ltr">&lt;none&gt;</code>, create a SandboxWarmPool for that SandboxClaim, or set the SandboxClaim's <code translate="no" dir="ltr">spec.warmPoolRef.name</code> field to the name of an existing SandboxWarmPool.</p>
+</li> <li>
+<p>Remove <code translate="no" dir="ltr">v1alpha1</code> from the <code translate="no" dir="ltr">status.storedVersions</code> field of the four Agent Sandbox CustomResourceDefinitions. The <code translate="no" dir="ltr">status.storedVersions</code> field lists every API version that resources might be saved in. Kubernetes doesn't remove <code translate="no" dir="ltr">v1alpha1</code> from this field automatically, even after the migration script converts every resource.</p> <aside class="special"><strong>Important:</strong><span> If the <code translate="no" dir="ltr">status.storedVersions</code> field still lists <code translate="no" dir="ltr">v1alpha1</code> when the control plane is upgraded to GKE version 1.37.2-gke.1325000 or later, GKE can't update the CustomResourceDefinitions, and the cluster can reject requests to create sandboxes.</span></aside> <p>To remove <code translate="no" dir="ltr">v1alpha1</code> from the <code translate="no" dir="ltr">status.storedVersions</code> field, run the following command:</p> 
+<pre>for crd in \
+    sandboxwarmpools.extensions.agents.x-k8s.io \
+    sandboxtemplates.extensions.agents.x-k8s.io \
+    sandboxes.agents.x-k8s.io \
+    sandboxclaims.extensions.agents.x-k8s.io; do
+  kubectl patch crd "${crd}" --subresource=status --type=merge \
+      -p '{"status":{"storedVersions":["v1beta1"]}}'
+done
+</pre> <p>Don't change the <code translate="no" dir="ltr">spec.conversion</code> field of the CustomResourceDefinitions while you complete the steps in this section. The legacy add-on uses the conversion webhook until you switch to the open source controller or until the control plane is upgraded to GKE version 1.37.2-gke.1325000 or later.</p>
+</li> <li>
+<p>Verify that the <code translate="no" dir="ltr">status.storedVersions</code> field lists only <code translate="no" dir="ltr">v1beta1</code>:</p> 
+<pre>kubectl get crd \
+    sandboxes.agents.x-k8s.io \
+    sandboxclaims.extensions.agents.x-k8s.io \
+    sandboxtemplates.extensions.agents.x-k8s.io \
+    sandboxwarmpools.extensions.agents.x-k8s.io \
+    -o custom-columns="NAME:.metadata.name,STORED:.status.storedVersions"
+</pre> <p>The output is similar to the following:</p> 
+<pre>NAME                                          STORED
+sandboxes.agents.x-k8s.io                     [v1beta1]
+sandboxclaims.extensions.agents.x-k8s.io      [v1beta1]
+sandboxtemplates.extensions.agents.x-k8s.io   [v1beta1]
+sandboxwarmpools.extensions.agents.x-k8s.io   [v1beta1]
+</pre>
+</li> </ol> <p>After you complete these steps, go to <a href="#switch-to-open-source">Switch to the open source controller</a>.</p> <h2 id="repair-stuck-crds">Repair stuck CustomResourceDefinitions</h2> <p>Complete this section if your control plane runs GKE version 1.37.2-gke.1325000 or later.</p> <p>If the control plane was upgraded to GKE version 1.37.2-gke.1325000 or later while the <code translate="no" dir="ltr">status.storedVersions</code> field of the four Agent Sandbox CustomResourceDefinitions still listed <code translate="no" dir="ltr">v1alpha1</code>, GKE couldn't update the CustomResourceDefinitions during the upgrade. In this document, these CustomResourceDefinitions are called <em>stuck</em>. Stuck CustomResourceDefinitions cause the following symptoms:</p> <ul> <li>During the upgrade, the Kubernetes API server rejected the update to the CustomResourceDefinitions with an HTTP <code translate="no" dir="ltr">422</code> error.</li> <li>The CustomResourceDefinitions still use the conversion webhook on port <code translate="no" dir="ltr">9447</code>, which GKE version 1.37.2-gke.1325000 removed.</li> <li>Requests that use <code translate="no" dir="ltr">v1alpha1</code>, including checks by admission policies that target <code translate="no" dir="ltr">v1alpha1</code>, fail with an HTTP <code translate="no" dir="ltr">500</code> or <code translate="no" dir="ltr">422</code> error that reports <code translate="no" dir="ltr">connection refused</code> on port <code translate="no" dir="ltr">9447</code>.</li> </ul> <p>Existing <code translate="no" dir="ltr">v1beta1</code> workloads usually keep running while the CustomResourceDefinitions are stuck.</p> <p>To check whether the CustomResourceDefinitions are stuck, and to repair them if they are, complete the following steps:</p> <ol> <li>
+<p>Inspect the four Agent Sandbox CustomResourceDefinitions:</p> 
+<pre>kubectl get crd \
+    sandboxes.agents.x-k8s.io \
+    sandboxclaims.extensions.agents.x-k8s.io \
+    sandboxtemplates.extensions.agents.x-k8s.io \
+    sandboxwarmpools.extensions.agents.x-k8s.io \
+    -o custom-columns="NAME:.metadata.name,VERSIONS:.spec.versions[?(@.served==true)].name,STORED:.status.storedVersions,CONVERSION:.spec.conversion.strategy"
+</pre> <p>In the output, the <code translate="no" dir="ltr">VERSIONS</code> column shows the API versions that each CustomResourceDefinition serves, the <code translate="no" dir="ltr">STORED</code> column shows the value of the <code translate="no" dir="ltr">status.storedVersions</code> field, and the <code translate="no" dir="ltr">CONVERSION</code> column shows the conversion strategy. If the CustomResourceDefinitions aren't stuck, the output is similar to the following:</p> 
+<pre>NAME                                          VERSIONS   STORED      CONVERSION
+sandboxes.agents.x-k8s.io                     v1beta1    [v1beta1]   None
+sandboxclaims.extensions.agents.x-k8s.io      v1beta1    [v1beta1]   None
+sandboxtemplates.extensions.agents.x-k8s.io   v1beta1    [v1beta1]   None
+sandboxwarmpools.extensions.agents.x-k8s.io   v1beta1    [v1beta1]   None
+</pre> <p>If your output matches this example, skip the rest of this section and go to <a href="#switch-to-open-source">Switch to the open source controller</a>. If any row has <code translate="no" dir="ltr">v1alpha1</code> in the <code translate="no" dir="ltr">STORED</code> column or <code translate="no" dir="ltr">Webhook</code> in the <code translate="no" dir="ltr">CONVERSION</code> column, the CustomResourceDefinitions are stuck. Continue to the next step.</p> <p>If any row doesn't list <code translate="no" dir="ltr">v1beta1</code> in the <code translate="no" dir="ltr">VERSIONS</code> column, that CustomResourceDefinition doesn't serve the <code translate="no" dir="ltr">v1beta1</code> API version, so you can't repair it in place. For example, the CustomResourceDefinitions that the legacy add-on created on some GKE version 1.35 patch versions define the <code translate="no" dir="ltr">v1beta1</code> API version but don't serve it. Instead of repairing the CustomResourceDefinitions, follow the <a href="#switch-directly">direct path</a>, which deletes the four CustomResourceDefinitions and re-creates your resources from a backup.</p>
+</li> <li>
+<p>Back up the four CustomResourceDefinitions and your <code translate="no" dir="ltr">v1beta1</code> resources to a directory named <code translate="no" dir="ltr">agentsandbox-backup</code>:</p> 
+<pre>mkdir -p agentsandbox-backup
+for crd in \
+    sandboxwarmpools.extensions.agents.x-k8s.io \
+    sandboxtemplates.extensions.agents.x-k8s.io \
+    sandboxes.agents.x-k8s.io \
+    sandboxclaims.extensions.agents.x-k8s.io; do
+  kubectl get crd "${crd}" -o yaml &gt; "agentsandbox-backup/crd-${crd}.yaml"
+done
+kubectl get \
+    sandboxwarmpools.v1beta1.extensions.agents.x-k8s.io,sandboxtemplates.v1beta1.extensions.agents.x-k8s.io,sandboxes.v1beta1.agents.x-k8s.io,sandboxclaims.v1beta1.extensions.agents.x-k8s.io \
+    --all-namespaces -o yaml &gt; agentsandbox-backup/resources-v1beta1.yaml
+</pre> <p>If the last command returns a conversion error, some resources are still saved as <code translate="no" dir="ltr">v1alpha1</code>, and the backup of your resources is incomplete. In that case, you take a complete backup in a later step, after you set the conversion strategy to <code translate="no" dir="ltr">None</code>.</p>
+</li> <li>
+<p>Verify that the cluster can read all four types of Agent Sandbox resources as <code translate="no" dir="ltr">v1beta1</code>, and that every SandboxClaim references a SandboxWarmPool:</p> 
+<pre>for res in \
+    sandboxwarmpools.v1beta1.extensions.agents.x-k8s.io \
+    sandboxtemplates.v1beta1.extensions.agents.x-k8s.io \
+    sandboxes.v1beta1.agents.x-k8s.io \
+    sandboxclaims.v1beta1.extensions.agents.x-k8s.io; do
+  kubectl get "${res}" --all-namespaces
+done
+
+kubectl get sandboxclaims.v1beta1.extensions.agents.x-k8s.io \
+    --all-namespaces \
+    -o custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,WARMPOOL:.spec.warmPoolRef.name"
+</pre> <p>The <code translate="no" dir="ltr">for</code> loop runs one <code translate="no" dir="ltr">kubectl get</code> command for each resource type. If a command returns a conversion error, note the resource type in that command, for example <code translate="no" dir="ltr">sandboxtemplates.v1beta1.extensions.agents.x-k8s.io</code>. You need the list of affected resource types in the next step.</p> <p>If the commands don't return errors and every row in the <code translate="no" dir="ltr">WARMPOOL</code> column has a value, skip the next step.</p>
+</li> <li>
+<p>Fix the problems that the previous step found. If a SandboxClaim has <code translate="no" dir="ltr">&lt;none&gt;</code> in the <code translate="no" dir="ltr">WARMPOOL</code> column, create a SandboxWarmPool for the SandboxClaim, or set the SandboxClaim's <code translate="no" dir="ltr">spec.warmPoolRef.name</code> field to the name of an existing SandboxWarmPool.</p> <p>If a command returns a conversion error, some resources of that type are still saved as <code translate="no" dir="ltr">v1alpha1</code>, and the cluster can't convert these resources because the conversion webhook no longer exists. The cluster doesn't show which resources of the type are affected, so you rewrite every resource of each affected type in place. To fix the conversion error, complete the following steps:</p> <ol> <li>
+<p>Set the conversion strategy of the four CustomResourceDefinitions to <code translate="no" dir="ltr">None</code>. Don't change the <code translate="no" dir="ltr">status.storedVersions</code> field yet. To set the conversion strategy, run the following command:</p> 
+<pre>for crd in \
+    sandboxwarmpools.extensions.agents.x-k8s.io \
+    sandboxtemplates.extensions.agents.x-k8s.io \
+    sandboxes.agents.x-k8s.io \
+    sandboxclaims.extensions.agents.x-k8s.io; do
+  kubectl patch crd "${crd}" --type=merge \
+      -p '{"spec":{"conversion":{"strategy":"None","webhook":null}}}'
+done
+</pre>
+</li> <li>
+<p>Back up your resources again, with one backup file for each resource type. After you set the conversion strategy to <code translate="no" dir="ltr">None</code>, the Kubernetes API server no longer calls the removed conversion webhook, so these backup commands succeed:</p> 
+<pre>for res in \
+    sandboxwarmpools.v1beta1.extensions.agents.x-k8s.io \
+    sandboxtemplates.v1beta1.extensions.agents.x-k8s.io \
+    sandboxes.v1beta1.agents.x-k8s.io \
+    sandboxclaims.v1beta1.extensions.agents.x-k8s.io; do
+  kubectl get "${res}" --all-namespaces -o yaml &gt; "agentsandbox-backup/${res}.yaml"
+done
+</pre>
+</li> <li>
+<p>Rewrite every resource of each resource type that returned a conversion error, so that the Kubernetes API server saves each resource as <code translate="no" dir="ltr">v1beta1</code>. The <code translate="no" dir="ltr">kubectl replace</code> command updates each resource in place without deleting it, so sandbox Pods that are already running don't restart. For example, if the <code translate="no" dir="ltr">sandboxtemplates.v1beta1.extensions.agents.x-k8s.io</code> command returned a conversion error, run the following command:</p> 
+<pre>kubectl get sandboxtemplates.v1beta1.extensions.agents.x-k8s.io \
+    --all-namespaces -o json | kubectl replace -f -
+</pre> <p>Run the same command for each resource type that returned a conversion error.</p>
+</li> <li>
+<p>If the <code translate="no" dir="ltr">kubectl replace</code> command rejects a resource, for example because the resource doesn't meet the <a href="how-install-agent-sandbox#deployment-requirements">deployment requirements</a>, fix the resource in place. To edit the resource, run the following command:</p> 
+<pre>kubectl edit RESOURCE_TYPE RESOURCE_NAME \
+    --namespace=NAMESPACE
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">RESOURCE_TYPE</var></code>: the resource type that returned a conversion error, for example <code translate="no" dir="ltr">sandboxtemplates.v1beta1.extensions.agents.x-k8s.io</code>.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">RESOURCE_NAME</var></code>: the name of the resource that the <code translate="no" dir="ltr">kubectl replace</code> command rejected.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">NAMESPACE</var></code>: the namespace of the resource.</li> </ul> <p>After you fix the resource, run the <code translate="no" dir="ltr">kubectl replace</code> command from the previous step again.</p>
+</li> <li>
+<p>If the <code translate="no" dir="ltr">kubectl replace</code> command still rejects a SandboxClaim, delete and re-create only that SandboxClaim. Don't delete and re-create other resources. To delete and re-create the SandboxClaim, complete the following steps:</p> <ol> <li>
+<p>Delete the SandboxClaim.</p> <aside class="warning"><strong>Warning:</strong><span> Deleting a SandboxClaim stops the Pod of its sandbox. Data that the Pod doesn't save outside the Pod is lost. Before you delete the SandboxClaim, copy any data that you need from the Pod.</span></aside> <p>To delete the SandboxClaim, run the following command:</p> 
+<pre>kubectl delete sandboxclaims.extensions.agents.x-k8s.io \
+    CLAIM_NAME \
+    --namespace=NAMESPACE
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">CLAIM_NAME</var></code> with the name of the SandboxClaim, and <code translate="no" dir="ltr"><var translate="no">NAMESPACE</var></code> with the namespace of the SandboxClaim.</p>
+</li> <li>
+<p>Find the Pod and the Service that the SandboxClaim's Sandbox created. If the Pod and the Service still exist after you delete the SandboxClaim, they're <em>orphaned</em>: their <code translate="no" dir="ltr">metadata.ownerReferences</code> field points to a Sandbox that no longer exists. Orphaned Pods and Services cause <code translate="no" dir="ltr">ReconcilerError</code> errors after you switch to the open source controller, because the controller can't create a new Pod or Service with the same name. To list the Pods and Services in the namespace, and the resource that owns each one, run the following command:</p> 
+<pre>kubectl get pods,services --namespace=NAMESPACE \
+    -o custom-columns="NAME:.metadata.name,OWNER_KIND:.metadata.ownerReferences[*].kind,OWNER:.metadata.ownerReferences[*].name"
+</pre> <p>In the output, a Pod or a Service is orphaned if its <code translate="no" dir="ltr">OWNER_KIND</code> column is <code translate="no" dir="ltr">Sandbox</code> and no Sandbox with the name in its <code translate="no" dir="ltr">OWNER</code> column exists. To list the Sandbox resources in the namespace, run the following command:</p> 
+<pre>kubectl get sandboxes --namespace=NAMESPACE
+</pre>
+</li> <li>
+<p>Delete the orphaned Pod and Service:</p> 
+<pre>kubectl delete pod/POD_NAME service/SERVICE_NAME \
+    --namespace=NAMESPACE
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">POD_NAME</var></code> and <code translate="no" dir="ltr"><var translate="no">SERVICE_NAME</var></code> with the names of the orphaned Pod and Service.</p>
+</li> <li>
+<p>Re-create the SandboxClaim from its entry in the <code translate="no" dir="ltr">agentsandbox-backup/sandboxclaims.v1beta1.extensions.agents.x-k8s.io.yaml</code> backup file. Before you apply the entry, complete the following steps:</p> <ul> <li>Remove the fields that the cluster generated: <code translate="no" dir="ltr">metadata.resourceVersion</code>, <code translate="no" dir="ltr">metadata.uid</code>, <code translate="no" dir="ltr">metadata.creationTimestamp</code>, <code translate="no" dir="ltr">metadata.generation</code>, <code translate="no" dir="ltr">metadata.managedFields</code>, and <code translate="no" dir="ltr">status</code>. If you don't remove these fields, <code translate="no" dir="ltr">kubectl apply</code> can reject the SandboxClaim.</li> <li>Update the manifest to <code translate="no" dir="ltr">v1beta1</code>, as described in the step that updates your manifests in <a href="#migrate-storage">Convert your resources to v1beta1</a>.</li> </ul> <p>After you edit the entry, save the entry to a file, and then apply the file by using the <code translate="no" dir="ltr">kubectl apply -f</code> command.</p>
+</li> </ol>
+</li> <li><p>Run the <code translate="no" dir="ltr">kubectl get</code> commands that verify that the cluster can read all four types of resources as <code translate="no" dir="ltr">v1beta1</code> again, and make sure that none of the commands returns a conversion error.</p></li> </ol>
+</li> <li>
+<p>Set the conversion strategy of the four CustomResourceDefinitions to <code translate="no" dir="ltr">None</code>, and remove <code translate="no" dir="ltr">v1alpha1</code> from their <code translate="no" dir="ltr">status.storedVersions</code> field:</p> 
+<pre>for crd in \
+    sandboxwarmpools.extensions.agents.x-k8s.io \
+    sandboxtemplates.extensions.agents.x-k8s.io \
+    sandboxes.agents.x-k8s.io \
+    sandboxclaims.extensions.agents.x-k8s.io; do
+  kubectl patch crd "${crd}" --type=merge \
+      -p '{"spec":{"conversion":{"strategy":"None","webhook":null}}}'
+  kubectl patch crd "${crd}" --subresource=status --type=merge \
+      -p '{"status":{"storedVersions":["v1beta1"]}}'
+done
+</pre> <p>The first <code translate="no" dir="ltr">kubectl patch</code> command stops the Kubernetes API server from sending requests to the removed conversion webhook. The second <code translate="no" dir="ltr">kubectl
+patch</code> command records that resources are saved only as <code translate="no" dir="ltr">v1beta1</code>.</p>
+</li> <li><p>Wait about 60 seconds for GKE to update the CustomResourceDefinitions. Then run the command that inspects the four CustomResourceDefinitions again. The CustomResourceDefinitions are repaired when every row has <code translate="no" dir="ltr">v1beta1</code> in the <code translate="no" dir="ltr">VERSIONS</code> column, <code translate="no" dir="ltr">[v1beta1]</code> in the <code translate="no" dir="ltr">STORED</code> column, and <code translate="no" dir="ltr">None</code> in the <code translate="no" dir="ltr">CONVERSION</code> column.</p></li> </ol> <h3 id="fix-old-policy">Update the v1alpha1 admission policy</h3> <p>The <code translate="no" dir="ltr">v1alpha1</code> admission policy of the legacy add-on is a ValidatingAdmissionPolicy named <code translate="no" dir="ltr">secure-sandbox-policy</code> that checks only <code translate="no" dir="ltr">v1alpha1</code> resources. On GKE version 1.37.2-gke.1325000 or later, if this policy still checks <code translate="no" dir="ltr">v1alpha1</code> resources, it causes one of the following problems:</p> <ul> <li>
+<strong>Before you repair the CustomResourceDefinitions</strong>: while the <code translate="no" dir="ltr">CONVERSION</code> column shows <code translate="no" dir="ltr">Webhook</code>, requests to create a Sandbox fail with an HTTP <code translate="no" dir="ltr">422</code> error that reports <code translate="no" dir="ltr">connection refused</code> on <code translate="no" dir="ltr">localhost:9447</code>. To check a <code translate="no" dir="ltr">v1beta1</code> Sandbox against the policy, the Kubernetes API server tries to convert the Sandbox to <code translate="no" dir="ltr">v1alpha1</code> by using the removed conversion webhook.</li> <li>
+<strong>After you repair the CustomResourceDefinitions</strong>: the policy no longer applies to <code translate="no" dir="ltr">v1beta1</code> Sandbox resources. Requests to create a Sandbox succeed, but the policy doesn't check the Sandbox. If you customized the policy, your custom rules stop running, and no error tells you that they stopped.</li> </ul> <p>To update the <code translate="no" dir="ltr">secure-sandbox-policy</code> policy, complete the following steps:</p> <ol> <li>
+<p>View the policy:</p> 
+<pre>kubectl get validatingadmissionpolicy secure-sandbox-policy -o yaml
+</pre> <p>In the output, find the <code translate="no" dir="ltr">apiVersions</code> field under <code translate="no" dir="ltr">spec.matchConstraints.resourceRules</code>.</p>
+</li> <li>
+<p>If the <code translate="no" dir="ltr">apiVersions</code> field lists <code translate="no" dir="ltr">v1alpha1</code>, do one of the following:</p> <ul> <li>
+<p><strong>The policy wasn't customized</strong>: delete the policy and its binding by running the following commands:</p> 
+<pre>kubectl delete validatingadmissionpolicybinding secure-sandbox-binding
+kubectl delete validatingadmissionpolicy secure-sandbox-policy
+</pre>
+</li> <li>
+<p><strong>The policy was customized</strong>: change every <code translate="no" dir="ltr">apiVersions</code> value under <code translate="no" dir="ltr">spec.matchConstraints.resourceRules</code> from <code translate="no" dir="ltr">["v1alpha1"]</code> to <code translate="no" dir="ltr">["v1beta1"]</code>. A customized policy can have more than one resource rule, so check each rule. To edit the policy, run the following command:</p> 
+<pre>kubectl edit validatingadmissionpolicy secure-sandbox-policy
+</pre> <p>If the policy has only one resource rule, you can change its <code translate="no" dir="ltr">apiVersions</code> value by running the following command instead:</p> 
+<pre>kubectl patch validatingadmissionpolicy secure-sandbox-policy \
+    --type=json \
+    -p '[{"op":"replace","path":"/spec/matchConstraints/resourceRules/0/apiVersions","value":["v1beta1"]}]'
+</pre>
+</li> </ul>
+</li> </ol> <h2 id="switch-to-open-source">Switch to the open source controller</h2> <p>Before you switch, make sure that the <code translate="no" dir="ltr">status.storedVersions</code> field of all four Agent Sandbox CustomResourceDefinitions lists only <code translate="no" dir="ltr">v1beta1</code>. If you completed <a href="#migrate-storage">Convert your resources to v1beta1</a> or <a href="#repair-stuck-crds">Repair stuck CustomResourceDefinitions</a>, the CustomResourceDefinitions already meet this requirement. If you're following the <a href="#switch-directly">direct path</a>, this requirement doesn't apply, because you delete the CustomResourceDefinitions in this section.</p> <p>From the time that you turn off the legacy add-on until the open source controller is ready, no controller manages your sandboxes. During this time, sandbox Pods that are already running keep running, but new sandboxes can't start. To keep this time short, complete the following steps without pausing between them:</p> <ol> <li>
+<p>Back up your resources again, so that the backup includes any changes since your first backup, such as resources that you converted to <code translate="no" dir="ltr">v1beta1</code>. Use different file names from your first backup, so that you keep both backups. If you're following the direct path and you didn't change your resources after your first backup, skip this step. To back up your resources, run the following commands:</p> 
+<pre>kubectl get sandboxtemplates,sandboxwarmpools,sandboxclaims \
+    --all-namespaces -o yaml &gt; agent-sandbox-pre-switch-backup.yaml
+kubectl get sandboxes --all-namespaces \
+    -o yaml &gt; agent-sandbox-sandboxes-pre-switch-backup.yaml
+</pre>
+</li> <li>
+<p>Turn off the legacy add-on:</p> 
+<pre>gcloud beta container clusters update ${CLUSTER_NAME} \
+    --location=${LOCATION} \
+    --no-enable-agent-sandbox
+</pre> <p>This command stops the Agent Sandbox controller that GKE manages. The command doesn't delete the four CustomResourceDefinitions, the admission policies of the legacy add-on, or sandbox Pods that are already running.</p>
+</li> <li>
+<p>Prepare the four CustomResourceDefinitions for the open source controller. Select the option for your migration path:</p> <ul> <li>
+<p><strong>Your control plane runs GKE version 1.36.3-gke.1767000 or later, and you aren't following the direct path</strong>: set the conversion strategy of the CustomResourceDefinitions to <code translate="no" dir="ltr">None</code>. On GKE version 1.36.3-gke.1767000 or later, but earlier than 1.37.2-gke.1325000, three of the four CustomResourceDefinitions still use the conversion webhook of the legacy add-on after you turn off the legacy add-on. The open source controller doesn't provide a conversion webhook. To set the conversion strategy, run the following command:</p> 
+<pre>for crd in \
+    sandboxwarmpools.extensions.agents.x-k8s.io \
+    sandboxtemplates.extensions.agents.x-k8s.io \
+    sandboxes.agents.x-k8s.io \
+    sandboxclaims.extensions.agents.x-k8s.io; do
+  kubectl patch crd "${crd}" --type=merge \
+      -p '{"spec":{"conversion":{"strategy":"None","webhook":null}}}'
+  kubectl patch crd "${crd}" --subresource=status --type=merge \
+      -p '{"status":{"storedVersions":["v1beta1"]}}'
+done
+</pre> <p>To verify the result, run the following command:</p> 
+<pre>kubectl get crd \
+    sandboxes.agents.x-k8s.io \
+    sandboxclaims.extensions.agents.x-k8s.io \
+    sandboxtemplates.extensions.agents.x-k8s.io \
+    sandboxwarmpools.extensions.agents.x-k8s.io \
+    -o custom-columns="NAME:.metadata.name,VERSIONS:.spec.versions[?(@.served==true)].name,STORED:.status.storedVersions,CONVERSION:.spec.conversion.strategy"
+</pre> <p>In the output, every row has <code translate="no" dir="ltr">[v1beta1]</code> in the <code translate="no" dir="ltr">STORED</code> column and <code translate="no" dir="ltr">None</code> in the <code translate="no" dir="ltr">CONVERSION</code> column.</p>
+</li> <li>
+<p><strong>You're following the direct path</strong>: delete the four CustomResourceDefinitions. On the direct path, the CustomResourceDefinitions don't serve <code translate="no" dir="ltr">v1beta1</code>, and they prevent you from installing the open source controller. The direct path applies if your control plane runs a GKE version earlier than 1.36.3-gke.1767000, or if your control plane runs GKE version 1.37.2-gke.1325000 or later and a CustomResourceDefinition doesn't serve <code translate="no" dir="ltr">v1beta1</code>, as described in <a href="#repair-stuck-crds">Repair stuck CustomResourceDefinitions</a>.</p> <aside class="caution"><strong>Caution:</strong><span> The following command deletes all of your Agent Sandbox resources and stops every running sandbox. Before you run the command, make sure that your backup files include all of your resources.</span></aside> <p>To delete the four CustomResourceDefinitions, run the following command:</p> 
+<pre>kubectl delete crd \
+    sandboxes.agents.x-k8s.io \
+    sandboxclaims.extensions.agents.x-k8s.io \
+    sandboxtemplates.extensions.agents.x-k8s.io \
+    sandboxwarmpools.extensions.agents.x-k8s.io
+</pre>
+</li> </ul>
+</li> <li>
+<p>Apply the recommended admission policy for the open source controller, and the policy binding. Apply the policy and binding before you delete the other admission policies of the legacy add-on and before you install the open source controller. This order helps ensure that an admission policy checks new Sandbox resources at every point during the switch.</p> <p>The open source policy and binding have the same names as the <code translate="no" dir="ltr">v1alpha1</code> policy and binding of the legacy add-on: <code translate="no" dir="ltr">secure-sandbox-policy</code> and <code translate="no" dir="ltr">secure-sandbox-binding</code>. If the policy and binding of the legacy add-on still exist, the following commands replace them.</p> <aside class="note"><strong>Note:</strong><span> If you customized the <code translate="no" dir="ltr">secure-sandbox-policy</code> policy and want to keep your customizations, skip this step. Instead, make sure that your policy targets the <code translate="no" dir="ltr">v1beta1</code> API version, as described in <a href="#fix-old-policy">Update the v1alpha1 admission policy</a>.</span></aside> <p>To apply the open source policy and binding, run the following commands:</p> 
+<pre>kubectl apply -f https://raw.githubusercontent.com/kubernetes-sigs/agent-sandbox/${AGENT_SANDBOX_VERSION}/examples/policy/vap/secure-sandbox-policy.yaml
+kubectl apply -f https://raw.githubusercontent.com/kubernetes-sigs/agent-sandbox/${AGENT_SANDBOX_VERSION}/examples/policy/vap/secure-sandbox-binding.yaml
+</pre> <p>The open source <code translate="no" dir="ltr">secure-sandbox-policy</code> policy checks resources in the <code translate="no" dir="ltr">v1beta1</code> API version. For more information, see <a href="how-install-agent-sandbox#apply-security-policy">Apply the recommended security policy</a>.</p>
+</li> <li>
+<p>Delete the <code translate="no" dir="ltr">sandbox-core-policy</code> and <code translate="no" dir="ltr">sandbox-hardening-policy</code> admission policies of the legacy add-on and their bindings, so that they don't overlap with the open source admission policy. Don't delete the <code translate="no" dir="ltr">secure-sandbox-policy</code> policy or the <code translate="no" dir="ltr">secure-sandbox-binding</code> binding, because after the previous step, they're the open source policy and binding, or your customized policy. The <code translate="no" dir="ltr">--ignore-not-found</code> flag skips any policy or binding that doesn't exist in your cluster. To delete the policies and bindings, run the following commands:</p> 
+<pre>kubectl delete validatingadmissionpolicybinding \
+    sandbox-core-binding \
+    sandbox-hardening-binding \
+    --ignore-not-found
+kubectl delete validatingadmissionpolicy \
+    sandbox-core-policy \
+    sandbox-hardening-policy \
+    --ignore-not-found
+</pre>
+</li> <li>
+<p>Install the open source controller, and wait until the controller is ready:</p> 
+<pre>kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml
+kubectl rollout status deployment/agent-sandbox-controller \
+    --namespace=agent-sandbox-system \
+    --timeout=120s
+</pre> <p>When the controller is ready, the output of the <code translate="no" dir="ltr">kubectl rollout status</code> command is similar to the following:</p> 
+<pre>deployment "agent-sandbox-controller" successfully rolled out
+</pre> <p>In an Autopilot cluster, the controller can take several minutes to become ready, because GKE might need to create a node for the controller. If the <code translate="no" dir="ltr">kubectl rollout status</code> command times out, run the command again.</p> <p>After the open source controller is ready, the open source controller manages your existing resources. Sandbox Pods that are already running don't restart.</p>
+</li> <li>
+<p>If you're following the direct path, re-create your resources from your most recent backup files. If you backed up your resources in the first step of this section, use the <code translate="no" dir="ltr">agent-sandbox-pre-switch-backup.yaml</code> and <code translate="no" dir="ltr">agent-sandbox-sandboxes-pre-switch-backup.yaml</code> files. Otherwise, use the <code translate="no" dir="ltr">agent-sandbox-v1alpha1-backup.yaml</code> and <code translate="no" dir="ltr">agent-sandbox-sandboxes-backup.yaml</code> files from <a href="#back-up">Back up your resources</a>. To re-create your resources, complete the following steps:</p> <ol> <li>Remove the fields that the cluster generated from each resource in your backup files: <code translate="no" dir="ltr">metadata.resourceVersion</code>, <code translate="no" dir="ltr">metadata.uid</code>, <code translate="no" dir="ltr">metadata.creationTimestamp</code>, <code translate="no" dir="ltr">metadata.generation</code>, <code translate="no" dir="ltr">metadata.managedFields</code>, and <code translate="no" dir="ltr">status</code>. If you don't remove these fields, <code translate="no" dir="ltr">kubectl apply</code> can reject the resources.</li> <li>Update the manifests in your backup files from <code translate="no" dir="ltr">v1alpha1</code> to <code translate="no" dir="ltr">v1beta1</code>, as described in the step that updates your manifests in <a href="#migrate-storage">Convert your resources to v1beta1</a>. For the full list of API changes, see the <a href="https://github.com/kubernetes-sigs/agent-sandbox/blob/v1.0.6/docs/api-migration-guide.md">Agent Sandbox API migration guide</a>.</li> <li>
+<p>Apply your resources in the following order, so that each resource exists before another resource references it: SandboxTemplate resources, SandboxWarmPool resources, and then SandboxClaim and Sandbox resources.</p> <p>From your Sandbox backup files, re-create only the Sandbox resources that don't have a <code translate="no" dir="ltr">metadata.ownerReferences</code> field. These Sandbox resources are the ones that you created directly. Don't re-create Sandbox resources that have a <code translate="no" dir="ltr">metadata.ownerReferences</code> field, because a SandboxClaim or a SandboxWarmPool created them, and the open source controller creates new Sandbox resources for your SandboxClaims and SandboxWarmPools. If you re-create these Sandbox resources, their <code translate="no" dir="ltr">metadata.ownerReferences</code> field points to resources that no longer exist. As a result, the <code translate="no" dir="ltr">Ready</code> condition of a SandboxClaim stays <code translate="no" dir="ltr">False</code>, and SandboxWarmPools get extra Sandbox resources that no resource owns.</p>
+</li> </ol>
+</li> </ol> <h2 id="verify-migration">Verify the migration</h2> <p>To verify that the cluster uses the open source controller, complete the following steps:</p> <ol> <li>
+<p>Verify that the legacy add-on is turned off:</p> 
+<pre>gcloud beta container clusters describe ${CLUSTER_NAME} \
+    --location=${LOCATION} \
+    --format="value(addonsConfig.agentSandboxConfig.enabled)"
+</pre> <p>The output is <code translate="no" dir="ltr">False</code> or empty.</p>
+</li> <li>
+<p>Verify that the open source controller is running:</p> 
+<pre>kubectl get deployment agent-sandbox-controller \
+    --namespace=agent-sandbox-system
+</pre> <p>In the output, the <code translate="no" dir="ltr">READY</code> column has the value <code translate="no" dir="ltr">1/1</code>.</p>
+</li> <li>
+<p>Verify that your resources still exist:</p> 
+<pre>kubectl get sandboxtemplates,sandboxwarmpools,sandboxclaims,sandboxes \
+    --all-namespaces
+</pre> <p>Compare the output with your backup files. Every resource in your backup files is in the output.</p>
+</li> <li>
+<p>Verify that the open source controller handles new requests by creating a test resource. Select the option for your cluster:</p> <ul> <li>
+<p><strong>Your cluster has a SandboxWarmPool</strong>: create a test SandboxClaim that references one of your SandboxWarmPools, and then check the test SandboxClaim. To create and check the test SandboxClaim, complete the following steps:</p> <ol> <li>
+<p>Create the test SandboxClaim:</p> 
+<pre>kubectl apply -f - &lt;&lt;EOF
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxClaim
+metadata:
+  name: migration-test-claim
+  namespace: NAMESPACE
+spec:
+  warmPoolRef:
+    name: WARM_POOL_NAME
+EOF
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">NAMESPACE</var></code>: the namespace of the SandboxWarmPool.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">WARM_POOL_NAME</var></code>: the name of the SandboxWarmPool.</li> </ul>
+</li> <li>
+<p>View the status of the test SandboxClaim:</p> 
+<pre>kubectl describe sandboxclaim migration-test-claim \
+    --namespace=NAMESPACE
+</pre> <p>In the <code translate="no" dir="ltr">Conditions</code> section of the output, the <code translate="no" dir="ltr">Ready</code> condition has the status <code translate="no" dir="ltr">True</code>.</p> <p>If the SandboxWarmPool has zero replicas, or doesn't have a ready Sandbox yet, the <code translate="no" dir="ltr">Ready</code> condition can have the status <code translate="no" dir="ltr">False</code> at first, with the message <code translate="no" dir="ltr">Pod exists with phase: Pending</code>. This status means that the Pod of the sandbox, or the node for the Pod, is still starting. Wait a few minutes, and then run the command again. If the status is still <code translate="no" dir="ltr">False</code>, see <a href="#claim-not-ready">A SandboxClaim isn't ready</a>.</p>
+</li> <li>
+<p>Delete the test SandboxClaim:</p> 
+<pre>kubectl delete sandboxclaim migration-test-claim \
+    --namespace=NAMESPACE
+</pre>
+</li> </ol>
+</li> <li>
+<p><strong>Your cluster doesn't have a SandboxWarmPool</strong>: if you use only Sandbox resources that you created directly, create a test Sandbox instead. Follow the steps in <a href="how-install-agent-sandbox#alternative_create_a_sandbox_directly">Alternative: Create a Sandbox resource directly</a>. After you verify that the test Sandbox is running, delete the test Sandbox:</p> 
+<pre>kubectl delete sandbox SANDBOX_NAME \
+    --namespace=NAMESPACE
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">SANDBOX_NAME</var></code> with the name of the test Sandbox, and <code translate="no" dir="ltr"><var translate="no">NAMESPACE</var></code> with the namespace of the test Sandbox.</p>
+</li> </ul>
+</li> </ol> <h2 id="troubleshoot">Troubleshoot</h2> <p>Use the following sections to resolve issues that you might see during or after the migration. To resolve these issues, don't downgrade the control plane.</p> <h3 id="warm-pool-not-found">A SandboxClaim reports WarmPoolNotFound</h3> <p><strong>Symptoms</strong>:</p> <p>A SandboxClaim reports a <code translate="no" dir="ltr">WarmPoolNotFound</code> error.</p> <p><strong>Cause</strong>:</p> <p>The SandboxClaim references a SandboxWarmPool that doesn't exist. This issue usually occurs when the control plane was upgraded to GKE version 1.36.3-gke.1767000 or later before the migration script created <a href="#create-placeholder-warm-pools">placeholder warm pools</a>.</p> <p><strong>Resolution</strong>:</p> <p>Do one of the following:</p> <ul> <li>
+<p>Create the missing placeholder warm pool by applying the following manifest:</p> 
+<pre>apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: shadow-pool-TEMPLATE_NAME
+  namespace: NAMESPACE
+  annotations:
+    agents.x-k8s.io/migration-shadow: "true"
+spec:
+  replicas: 0
+  sandboxTemplateRef:
+    name: TEMPLATE_NAME
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">TEMPLATE_NAME</var></code>: the name of the SandboxTemplate that the SandboxClaim used.</li> <li>
+<code translate="no" dir="ltr"><var translate="no">NAMESPACE</var></code>: the namespace of the SandboxClaim.</li> </ul>
+</li> <li><p>Set the SandboxClaim's <code translate="no" dir="ltr">spec.warmPoolRef.name</code> field to the name of an existing SandboxWarmPool.</p></li> </ul> <h3 id="claim-not-ready">A SandboxClaim isn't ready</h3> <p><strong>Symptoms</strong>:</p> <p>The <code translate="no" dir="ltr">Ready</code> condition of a SandboxClaim stays <code translate="no" dir="ltr">False</code>.</p> <p><strong>Cause</strong>:</p> <p>The SandboxTemplate that the SandboxClaim uses might not meet the deployment requirements, so the admission policy rejects the Sandbox.</p> <p><strong>Resolution</strong>:</p> <ol> <li>
+<p>View the conditions and events of the SandboxClaim:</p> 
+<pre>kubectl describe sandboxclaim CLAIM_NAME \
+    --namespace=NAMESPACE
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">CLAIM_NAME</var></code> with the name of the SandboxClaim, and <code translate="no" dir="ltr"><var translate="no">NAMESPACE</var></code> with the namespace of the SandboxClaim.</p>
+</li> <li><p>Make sure that the SandboxTemplate meets the <a href="how-install-agent-sandbox#deployment-requirements">deployment requirements</a>. If you change the SandboxTemplate, apply the SandboxTemplate manifest again.</p></li> </ol> <h3 id="v1alpha1-client-errors">Clients get errors for v1alpha1 requests</h3> <p><strong>Symptoms</strong>:</p> <p>On GKE version 1.37.2-gke.1325000 or later, clients or controllers that send requests to <code translate="no" dir="ltr">agents.x-k8s.io/v1alpha1</code> or <code translate="no" dir="ltr">extensions.agents.x-k8s.io/v1alpha1</code> get one of the following errors:</p> <ul> <li>HTTP <code translate="no" dir="ltr">500</code> errors, while the CustomResourceDefinitions are stuck.</li> <li>HTTP <code translate="no" dir="ltr">404</code> errors, after you <a href="#repair-stuck-crds">repair the CustomResourceDefinitions</a>.</li> </ul> <p><strong>Cause</strong>:</p> <p>GKE version 1.37.2-gke.1325000 and later don't serve <code translate="no" dir="ltr">v1alpha1</code>.</p> <p><strong>Resolution</strong>:</p> <p>Update your client libraries, controllers, and manifests to use <code translate="no" dir="ltr">v1beta1</code>.</p> <h3 id="open-source-on-1-35">The open source controller conflicts with the legacy add-on on GKE version 1.35</h3> <p><strong>Symptoms</strong>:</p> <p>The four Agent Sandbox CustomResourceDefinitions have conflicting API versions and conversion settings.</p> <p><strong>Cause</strong>:</p> <p>Someone applied the open source manifests to a cluster that runs GKE version 1.35 and uses the legacy add-on.</p> <p><strong>Resolution</strong>:</p> <aside class="caution"><strong>Caution:</strong><span> On GKE version 1.35, don't set the <code translate="no" dir="ltr">status.storedVersions</code> field to <code translate="no" dir="ltr">["v1beta1"]</code>. On GKE version 1.35, the legacy add-on saves resources only as <code translate="no" dir="ltr">v1alpha1</code> and doesn't serve <code translate="no" dir="ltr">v1beta1</code>.</span></aside> <p>Do one of the following:</p> <ul> <li>
+<strong>Switch to the open source controller</strong> (recommended): follow the <a href="#switch-directly">direct path</a>. The direct path deletes all of your Agent Sandbox resources and stops every running sandbox. To keep your sandboxes running instead, upgrade the control plane to GKE version 1.36.3-gke.1767000 or later first, as described in <a href="#choose-path">Choose a migration path</a>.</li> <li>
+<p><strong>Keep the legacy add-on on GKE version 1.35</strong>: back up your resources, and then delete only the namespace, cluster role bindings, and cluster roles of the open source controller.</p> <aside class="warning"><strong>Warning:</strong><span> Don't run the <code translate="no" dir="ltr">kubectl delete -f</code> command on the <code translate="no" dir="ltr">sandbox-with-extensions.yaml</code> manifest. That command also deletes the four Agent Sandbox CustomResourceDefinitions and all of your Agent Sandbox resources. Use the following commands instead.</span></aside> <p>To delete the namespace, cluster role bindings, and cluster roles of the open source controller, run the following commands:</p> 
+<pre>kubectl delete namespace agent-sandbox-system --ignore-not-found
+kubectl delete clusterrolebinding \
+    agent-sandbox-controller \
+    agent-sandbox-controller-extensions \
+    --ignore-not-found
+kubectl delete clusterrole \
+    agent-sandbox-controller \
+    agent-sandbox-controller-extensions \
+    --ignore-not-found
+</pre> <p>Then make sure that the <code translate="no" dir="ltr">status.storedVersions</code> field of the four CustomResourceDefinitions lists only <code translate="no" dir="ltr">v1alpha1</code>, so that the legacy add-on can manage the CustomResourceDefinitions.</p>
+</li> </ul> <h3 id="persistent-errors">Controller or conversion errors continue</h3> <p>If controller errors or conversion errors continue after you follow the steps in this document, contact <a href="https://docs.cloud.google.com/support">Cloud Customer Care</a>.</p> <h2 id="whats-next">What's next</h2> <ul> <li>Learn how to <a href="how-install-agent-sandbox#upgrade-agent-sandbox">upgrade the open source controller</a>.</li> <li>
+<a href="how-install-agent-sandbox#deploy-a-sandboxed-environment">Deploy a sandboxed environment</a> with the open source controller.</li> <li>Learn how to <a href="agent-sandbox">isolate AI code execution with Agent Sandbox on GKE</a>.</li> </ul> <div class="_attribution">
+  <p class="_attribution-p">
+    &copy; Google LLC<br>Text licensed under the Creative Commons Attribution 4.0 License; code samples under the Apache License 2.0.<br>
+    <a href="https://docs.cloud.google.com/kubernetes-engine/docs/how-to/migrate-agent-sandbox-legacy-addon" class="_attribution-link">https://docs.cloud.google.com/kubernetes-engine/docs/how-to/migrate-agent-sandbox-legacy-addon</a>
+  </p>
+</div>

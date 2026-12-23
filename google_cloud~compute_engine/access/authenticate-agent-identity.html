@@ -1,0 +1,144 @@
+<h1>Authenticate workloads using Agent Identity</h1> <aside class="beta"> <p> <strong> Preview </strong> </p> <p> This feature is subject to the "Pre-GA Offerings Terms" in the General Service Terms section of the <a href="https://docs.cloud.google.com/terms/service-terms#1" track-type="commonIncludes">Service Specific Terms</a>. Pre-GA features are available "as is" and might have limited support. For more information, see the <a href="https://cloud.google.com/products/#product-launch-stages" track-type="commonIncludes">launch stage descriptions</a>. </p> </aside> <p>Agent Identity lets workloads on Compute Engine virtual machine (VM) instances and managed instance groups (MIGs) request credentials to authenticate to Google Cloud APIs and peer services. From inside a VM, you can retrieve unbound or certificate-bound OAuth 2.0 access tokens and OpenID Connect (OIDC) ID tokens from the metadata server. You can also read rotated X.509 certificates from the local file system for mutual TLS (mTLS).</p> <p>For architectural details and identity formats, see <a href="agent-identity">Agent Identity for Compute Engine</a>. To provision VMs or MIGs with Agent Identity, see <a href="create-vm-agent-identity">Create VMs and MIGs with Agent Identity</a>.</p> <h2 id="before-you-begin">Before you begin</h2> <ol> <li>
+<a href="create-vm-agent-identity">Create a VM or MIG with Agent Identity</a> enabled.</li> <li>
+<a href="create-vm-agent-identity#grant-iam-roles">Grant the required Identity and Access Management (IAM) roles</a> to the VM's or MIG's <code translate="no" dir="ltr">principal://</code> identifier for the Google Cloud APIs that your workload calls.</li> <li>If you plan to request certificate-bound HTTP <code translate="no" dir="ltr">POST</code> tokens or establish mTLS connections, <a href="create-vm-agent-identity#enable-guest-agent-certificates">enable guest agent certificate bootstrapping</a> by setting <code translate="no" dir="ltr">enabled = true</code> in the <code translate="no" dir="ltr">[MWLID]</code> section. Confirm that the <code translate="no" dir="ltr">/var/run/secrets/workload-spiffe-credentials/certificates.pem</code> file exists on the VM. Unbound HTTP <code translate="no" dir="ltr">GET</code> tokens don't require this step.</li> <li>
+<a href="../connect/standard-ssh">Connect to the VM using SSH</a>. Confirm that <code translate="no" dir="ltr">curl</code> and either <code translate="no" dir="ltr">python3</code> or <code translate="no" dir="ltr">jq</code> are installed on the VM.</li> </ol> <h3 id="required-roles">Required roles</h3> <p> To ensure that the VM's or MIG's agent identity has the necessary permissions to list Compute Engine instances to verify an OAuth 2.0 access token, ask your administrator to grant the <a href="https://docs.cloud.google.com/iam/docs/roles-permissions/compute#compute.viewer">Compute Viewer </a> (<code translate="no" dir="ltr">roles/compute.viewer</code>) IAM role to the VM's or MIG's agent identity on your project. <aside class="Important"> <b>Important:</b> You must grant this role to the VM's or MIG's agent identity, <em>not</em> to your user account. Failure to grant the role to the correct principal might result in permission errors. </aside> For more information about granting roles, see <a href="https://docs.cloud.google.com/iam/docs/granting-changing-revoking-access">Manage access to projects, folders, and organizations</a>. </p> <p> Your administrator might also be able to give the VM's or MIG's agent identity the required permissions through <a href="https://docs.cloud.google.com/iam/docs/creating-custom-roles">custom roles</a> or other <a href="https://docs.cloud.google.com/iam/docs/roles-overview#predefined">predefined roles</a>. </p> <p>Querying the local metadata server from inside the VM requires no additional IAM roles. For your own workloads, grant the agent identity's <code translate="no" dir="ltr">principal://</code> identifier only the roles required by the Google Cloud APIs that it calls.</p> <h2 id="choose-token-type">Choose between unbound and certificate-bound tokens</h2> <p>The metadata server can issue either unbound bearer tokens (HTTP <code translate="no" dir="ltr">GET</code>) or certificate-bound tokens (HTTP <code translate="no" dir="ltr">POST</code>). The following table compares the two request modes:</p> <table> <thead> <tr> <th scope="col">Characteristic</th> <th scope="col">Unbound tokens (HTTP <code translate="no" dir="ltr">GET</code>)</th> <th scope="col">Certificate-bound tokens (HTTP <code translate="no" dir="ltr">POST</code>)</th> </tr> </thead> <tbody> <tr> <th scope="row">HTTP method and headers</th> <td> <p>HTTP <code translate="no" dir="ltr">GET</code> with the <code translate="no" dir="ltr">Metadata-Flavor: Google</code> header.</p> </td> <td> <p>HTTP <code translate="no" dir="ltr">POST</code> with the <code translate="no" dir="ltr">Metadata-Flavor: Google</code> and <code translate="no" dir="ltr">Content-Type: application/json</code> headers.</p> </td> </tr> <tr> <th scope="row">Request body</th> <td> <p>None.</p> </td> <td> <p>JSON object containing <code translate="no" dir="ltr">{"certificate_chain":
+        "<var translate="no">PEM_CERTIFICATE_CHAIN</var>"}</code>.</p> </td> </tr> <tr> <th scope="row">Guest agent <code translate="no" dir="ltr">[MWLID]</code> setup</th> <td> <p>Not required. Works by default on VMs configured with the <code translate="no" dir="ltr">AGENT_IDENTITY</code> identity type.</p> </td> <td> <p>Required. Set <code translate="no" dir="ltr">enabled = true</code> in the <code translate="no" dir="ltr">[MWLID]</code> section of the <code translate="no" dir="ltr">instance_configs.cfg</code> file and restart the guest agent.</p> </td> </tr> <tr> <th scope="row">Metadata server caching</th> <td> <p>Cached by the metadata server.</p> </td> <td> <p>Cached by the metadata server, keyed by the SHA-256 hash of the submitted PEM certificate chain. The server validates PEM format on each request.</p> </td> </tr> <tr> <th scope="row">Security properties</th> <td> <p>Standard bearer token that isn't tied to the VM's X.509 certificate. Unbound tokens carry a higher risk of token replay if they're intercepted or exfiltrated outside the originating VM.</p> </td> <td> <p>Cryptographically bound to the VM's X.509 certificate chain to help protect against token replay or exfiltration.</p> </td> </tr> </tbody> </table> <aside class="key-point"> <p><b>Best practice:</b> For production workloads, use certificate-bound tokens (HTTP <code translate="no" dir="ltr">POST</code>) over mTLS. A default Google-managed Context-Aware Access policy enforces certificate binding to help protect against token replay.</p> </aside> <p>Both request modes use the following metadata server endpoints:</p> <ul> <li>
+<strong>OAuth 2.0 access token</strong>: <code translate="no" dir="ltr">http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token</code>
+</li> <li>
+<strong>OIDC ID token</strong>: <code translate="no" dir="ltr">http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=<var translate="no">AUDIENCE</var></code>
+</li> </ul> <p>You can also replace <code translate="no" dir="ltr">default</code> with the VM's raw, unencoded resolved Secure Production Identity Framework for Everyone (SPIFFE) ID (preserving literal forward slashes <code translate="no" dir="ltr">/</code>)—for example, <code translate="no" dir="ltr">http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/spiffe://<var translate="no">TRUST_DOMAIN</var>/resources/compute/projects/<var translate="no">PROJECT_NUMBER</var>/zones/<var translate="no">ZONE</var>/instances/<var translate="no">INSTANCE_ID</var>/token</code>. If the <code translate="no" dir="ltr">workloadIdentityConfig.identity</code> value from the <code translate="no" dir="ltr">gcloud compute instances describe</code> command output starts with <code translate="no" dir="ltr">//</code> (rather than <code translate="no" dir="ltr">spiffe://</code>), prepend the <code translate="no" dir="ltr">spiffe:</code> scheme. During Preview, when you use an explicit <code translate="no" dir="ltr">spiffe://</code> path instead of the <code translate="no" dir="ltr">default</code> path, requests for an OAuth 2.0 access token return plain text. To receive a JSON response instead, append the <code translate="no" dir="ltr">alt</code> query parameter (<code translate="no" dir="ltr">?alt=json</code>) to the URL—for example, <code translate="no" dir="ltr">.../instances/<var translate="no">INSTANCE_ID</var>/token?alt=json</code>.</p> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">AUDIENCE</var></code>: the target audience URI for the receiving service, such as <code translate="no" dir="ltr">https://backend.example.com</code>
+</li> <li>
+<code translate="no" dir="ltr"><var translate="no">TRUST_DOMAIN</var></code>: the organization or project agent trust domain</li> <li>
+<code translate="no" dir="ltr"><var translate="no">PROJECT_NUMBER</var></code>: the numeric project number</li> <li>
+<code translate="no" dir="ltr"><var translate="no">ZONE</var></code>: the Compute Engine zone for the VM</li> <li>
+<code translate="no" dir="ltr"><var translate="no">INSTANCE_ID</var></code>: the numeric VM instance ID</li> </ul> <p>Querying a service account email path on a VM configured with the <code translate="no" dir="ltr">AGENT_IDENTITY</code> identity type returns an HTTP <code translate="no" dir="ltr">404 Not Found</code> status code. Querying a SPIFFE ID that doesn't match the VM's resolved agent identity returns an HTTP <code translate="no" dir="ltr">400 Bad Request</code> or <code translate="no" dir="ltr">404 Not Found</code> status code.</p> <h2 id="request-access-token">Request an OAuth 2.0 access token for Google Cloud APIs</h2> <p>OAuth 2.0 access tokens let your workload call Google Cloud APIs using the IAM roles granted to the VM's or MIG's <code translate="no" dir="ltr">principal://</code> identifier.</p> <h3 id="unbound-access-token">Request an unbound access token (HTTP GET)</h3> <ol> <li>
+<p>From the VM, query the metadata server for an unbound OAuth 2.0 access token:</p> 
+<pre>curl -sS \
+    -H "Metadata-Flavor: Google" \
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+</pre> <p>The output is similar to the following:</p> 
+<pre>{
+  "access_token": "ya29.EXAMPLE_ACCESS_TOKEN",
+  "expires_in": 3599,
+  "token_type": "Bearer"
+}
+</pre>
+</li> <li>
+<p>Extract the <code translate="no" dir="ltr">access_token</code> value and verify that it authorizes a request to a Google Cloud API—for example, listing Compute Engine instances in a zone:</p> 
+<pre>ACCESS_TOKEN=$(curl -sS \
+    -H "Metadata-Flavor: Google" \
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" \
+    | python3 -c \
+        "import json, sys; print(json.load(sys.stdin)['access_token'])")
+
+curl -sS \
+    -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+    "https://compute.googleapis.com/compute/v1/projects/PROJECT_ID/zones/ZONE/instances"
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">PROJECT_ID</var></code>: the ID of your Google Cloud project</li> <li>
+<code translate="no" dir="ltr"><var translate="no">ZONE</var></code>: the zone from which to list VM instances, such as <code translate="no" dir="ltr">us-central1-a</code>
+</li> </ul>
+</li> </ol> <h3 id="bound-access-token">Request a certificate-bound access token (HTTP POST)</h3> <p>The metadata server requires PEM-encoded certificate blocks in the JSON <code translate="no" dir="ltr">certificate_chain</code> field. The server rejects Base64-encoded DER and returns an HTTP <code translate="no" dir="ltr">400 Bad Request</code> status code. You can pass the <code translate="no" dir="ltr">/var/run/secrets/workload-spiffe-credentials/certificates.pem</code> file directly because it contains the PEM-encoded leaf and intermediate certificates in signing order. You don't need to extract or append the root certificate authority (CA) certificate from the <code translate="no" dir="ltr">trust_bundles.json</code> file.</p> <ol> <li>
+<p>Build the JSON payload from the <code translate="no" dir="ltr">certificates.pem</code> file and send an HTTP <code translate="no" dir="ltr">POST</code> request to the metadata server:</p> 
+<pre>PAYLOAD=$(python3 -c '
+import json, pathlib
+cert_file = "/var/run/secrets/workload-spiffe-credentials/certificates.pem"
+pem = pathlib.Path(cert_file).read_text()
+print(json.dumps({"certificate_chain": pem}))
+')
+
+curl -sS -X POST \
+    -H "Metadata-Flavor: Google" \
+    -H "Content-Type: application/json" \
+    -d "${PAYLOAD}" \
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+</pre> <p>The output is similar to the following:</p> 
+<pre>{
+  "access_token": "ya29.EXAMPLE_BOUND_ACCESS_TOKEN",
+  "expires_in": 3599,
+  "token_type": "Bearer"
+}
+</pre> <p>Alternatively, if <code translate="no" dir="ltr">jq</code> is installed on the VM, you can construct the <code translate="no" dir="ltr">PAYLOAD</code> variable with the following command before running <code translate="no" dir="ltr">curl</code>:</p> 
+<pre>PAYLOAD=$(jq -Rs '{certificate_chain: .}' \
+    /var/run/secrets/workload-spiffe-credentials/certificates.pem)
+</pre>
+</li> <li>
+<p>Extract the <code translate="no" dir="ltr">access_token</code> field from the JSON response. Because certificate-bound tokens are hard-bound to the certificate chain, call the mTLS API endpoint (<code translate="no" dir="ltr">*.mtls.googleapis.com</code>) with the matching client certificate and private key:</p> 
+<pre>ACCESS_TOKEN=$(curl -sS -X POST \
+    -H "Metadata-Flavor: Google" \
+    -H "Content-Type: application/json" \
+    -d "${PAYLOAD}" \
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" \
+    | python3 -c \
+        "import json, sys; print(json.load(sys.stdin)['access_token'])")
+
+curl -sS \
+    --cert /var/run/secrets/workload-spiffe-credentials/certificates.pem \
+    --key /var/run/secrets/workload-spiffe-credentials/private_key.pem \
+    -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+    "https://compute.mtls.googleapis.com/compute/v1/projects/PROJECT_ID/zones/ZONE/instances"
+</pre> <p>Replace the following:</p> <ul> <li>
+<code translate="no" dir="ltr"><var translate="no">PROJECT_ID</var></code>: the ID of your Google Cloud project</li> <li>
+<code translate="no" dir="ltr"><var translate="no">ZONE</var></code>: the target zone, such as <code translate="no" dir="ltr">us-central1-a</code>
+</li> </ul> <p>The default Google-managed Context-Aware Access policy enforces mTLS binding. As a result, calling a standard non-mTLS endpoint (<code translate="no" dir="ltr">https://compute.googleapis.com/...</code>) without the matching client certificate fails with an HTTP <code translate="no" dir="ltr">401 Unauthorized</code> status code.</p>
+</li> </ol> <h2 id="request-id-token">Request an OIDC ID token for peer services and agents</h2> <p>To authenticate an agent to peer services, custom APIs, or external backends, request an OIDC ID token from the metadata server. You must include the <code translate="no" dir="ltr">audience</code> query parameter (<code translate="no" dir="ltr">?audience=<var translate="no">AUDIENCE</var></code>). In the returned JSON Web Token (JWT), the <code translate="no" dir="ltr">sub</code> claim equals the VM's or MIG's resolved SPIFFE ID, and the <code translate="no" dir="ltr">aud</code> claim is a JSON array containing <code translate="no" dir="ltr"><var translate="no">AUDIENCE</var></code>.</p> <h3 id="unbound-id-token">Request an unbound OIDC ID token (HTTP GET)</h3> <p>From the VM, query the metadata server <code translate="no" dir="ltr">/identity</code> endpoint:</p> 
+<pre>export ID_TOKEN=$(curl -sS \
+    -H "Metadata-Flavor: Google" \
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=AUDIENCE")
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">AUDIENCE</var></code> with the target audience URI expected by the receiving service, such as <code translate="no" dir="ltr">https://backend.example.com</code>.</p> <h3 id="bound-id-token">Request a certificate-bound OIDC ID token (HTTP POST)</h3> <p>From the VM, submit the <code translate="no" dir="ltr">/var/run/secrets/workload-spiffe-credentials/certificates.pem</code> file in PEM format as the <code translate="no" dir="ltr">certificate_chain</code> field in the JSON request body:</p> 
+<pre>PAYLOAD=$(python3 -c '
+import json, pathlib
+cert_file = "/var/run/secrets/workload-spiffe-credentials/certificates.pem"
+pem = pathlib.Path(cert_file).read_text()
+print(json.dumps({"certificate_chain": pem}))
+')
+
+export ID_TOKEN=$(curl -sS -X POST \
+    -H "Metadata-Flavor: Google" \
+    -H "Content-Type: application/json" \
+    -d "${PAYLOAD}" \
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=AUDIENCE")
+</pre> <p>Replace <code translate="no" dir="ltr"><var translate="no">AUDIENCE</var></code> with the target audience URI expected by the receiving service, such as <code translate="no" dir="ltr">https://backend.example.com</code>.</p> <h3 id="verify-id-token-claims">Verify the decoded JWT claims</h3> <p>The JWT payload includes the following claims:</p> <ul> <li>
+<code translate="no" dir="ltr">iss</code>: the Security Token Service issuer URL for the agent identity pool</li> <li>
+<code translate="no" dir="ltr">sub</code>: the VM's or MIG's resolved SPIFFE ID</li> <li>
+<code translate="no" dir="ltr">aud</code>: your target audience</li> </ul> <p>To inspect these claims—and the <code translate="no" dir="ltr">cnf</code> claim for certificate-bound tokens—decode the JWT payload:</p> 
+<pre>python3 -c '
+import base64, json, os
+payload = os.environ["ID_TOKEN"].split(".")[1]
+payload += "=" * (-len(payload) % 4)
+claims = json.loads(base64.urlsafe_b64decode(payload))
+print("iss:", claims["iss"])
+print("sub:", claims["sub"])
+print("aud:", claims["aud"])
+if "cnf" in claims:
+    print("cnf:", claims["cnf"])
+'
+</pre> <p>The output is similar to the following:</p> 
+<pre>iss: https://sts.googleapis.com/v1/organizations/123456789012/locations/global/workloadIdentityPools/agents.global.org-123456789012.system.id.goog
+sub: spiffe://agents.global.org-123456789012.system.id.goog/resources/compute/projects/987654321098/zones/us-central1-a/instances/1234567890123456789
+aud: ['https://backend.example.com']
+</pre> <p>For a certificate-bound OIDC ID token, the output also includes a <code translate="no" dir="ltr">cnf</code> line containing the leaf certificate's SHA-256 thumbprint (<code translate="no" dir="ltr">x5t#S256</code>).</p> <p>Decoding the JWT payload is for inspection only. Receiving services must cryptographically verify the signature of the JWT SPIFFE Verifiable Identity Document (JWT-SVID) and validate its claims. To verify signatures, use the JSON Web Key Set (JWKS) published by Security Token Service for the agent identity pool. For programmatic JWKS and <code translate="no" dir="ltr">cnf</code> claim verification, or for managed receivers such as Cloud Run (<code translate="no" dir="ltr">*.mtls.run.app</code>), Amazon Web Services, and Microsoft Azure, see <a href="https://docs.cloud.google.com/iam/docs/auth-agent-own-identity-external#verify-id-tokens">Verify Agent Identity ID tokens</a>.</p> <h2 id="use-x509-mtls">Use X.509 credentials for workload-to-workload mTLS</h2> <p>After you <a href="create-vm-agent-identity#enable-guest-agent-certificates">enable guest agent certificate bootstrapping</a>, the guest agent writes and automatically rotates X.509 credentials in <code translate="no" dir="ltr">/var/run/secrets/workload-spiffe-credentials/</code> on Linux VMs (or <code translate="no" dir="ltr">C:\ProgramData\Google\ComputeEngine\secrets\workload-spiffe-credentials</code> on Windows VMs).</p> <p>To verify the local X.509 credentials on a Linux VM, complete the following steps:</p> <ol> <li>
+<p>Verify that the guest agent populated the credential files:</p> 
+<pre>ls -la /var/run/secrets/workload-spiffe-credentials/
+</pre> <p>The directory includes the following files:</p> <ul> <li>
+<code translate="no" dir="ltr">certificates.pem</code>: the PEM-encoded leaf and intermediate X.509 certificate chain for the agent identity.</li> <li>
+<code translate="no" dir="ltr">private_key.pem</code>: the PEM-encoded private key corresponding to the leaf certificate.</li> <li>
+<code translate="no" dir="ltr">trust_bundles.json</code>: the SPIFFE trust bundle that maps trust domains to JSON Web Key Sets (JWKS) containing Base64-encoded DER root CA certificates (<code translate="no" dir="ltr">x5c</code>) for validating peer certificates.</li> </ul>
+</li> <li>
+<p>To verify that the URI Subject Alternative Name (SAN) in the leaf certificate matches the VM's or MIG's resolved SPIFFE ID, inspect the certificate:</p> 
+<pre>openssl x509 \
+    -in /var/run/secrets/workload-spiffe-credentials/certificates.pem \
+    -text -noout \
+    | grep -A1 "Subject Alternative Name"
+</pre> <p>The output is similar to the following:</p> 
+<pre>X509v3 Subject Alternative Name:
+    URI:spiffe://agents.global.org-123456789012.system.id.goog/resources/compute/projects/987654321098/zones/us-central1-a/instances/1234567890123456789
+</pre>
+</li> </ol> <p>Because the guest agent periodically refreshes the <code translate="no" dir="ltr">certificates.pem</code> and <code translate="no" dir="ltr">private_key.pem</code> files, your application must verify key-pair consistency when loading them before establishing an mTLS connection. If a rotation occurs between reads, your application must retry reading both files. For details about file permissions and key-pair verification during rotation, see <a href="authenticate-workloads-over-mtls#access_credentials">Access workload credentials on a Linux VM</a>.</p> <h2 id="authenticate-external-services">Authenticate to external services and MCP servers</h2> <p>Workloads can authenticate to external services, third-party cloud platforms, or Model Context Protocol (MCP) servers. Depending on your use case, you can use the agent's own OIDC ID token or delegated end-user OAuth credentials and API keys. In the IAM documentation, see the following guides:</p> <ul> <li><a href="https://docs.cloud.google.com/iam/docs/auth-agent-own-identity-external">Authenticate to external services using an agent's own identity</a></li> <li><a href="https://docs.cloud.google.com/iam/docs/auth-manager-overview">Agent Identity auth manager overview</a></li> </ul> <h2 id="whats-next">What's next</h2> <ul> <li><a href="agent-identity">Agent Identity for Compute Engine</a></li> <li><a href="create-vm-agent-identity">Create VMs and MIGs with Agent Identity</a></li> <li>
+<a href="https://docs.cloud.google.com/iam/docs/auth-agent-own-identity">Authenticate to Google Cloud using an agent's own identity</a> (IAM documentation)</li> <li><a href="../troubleshooting/troubleshooting-workload-to-workload-auth">Troubleshoot workload to workload authentication</a></li> <li><a href="../metadata/predefined-metadata-keys">Predefined metadata keys</a></li> </ul> <div class="_attribution">
+  <p class="_attribution-p">
+    &copy; Google LLC<br>Text licensed under the Creative Commons Attribution 4.0 License; code samples under the Apache License 2.0.<br>
+    <a href="https://docs.cloud.google.com/compute/docs/access/authenticate-agent-identity" class="_attribution-link">https://docs.cloud.google.com/compute/docs/access/authenticate-agent-identity</a>
+  </p>
+</div>
